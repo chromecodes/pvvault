@@ -17,9 +17,10 @@ interface ViewerProps {
   items: VaultItem[];
   index: number;
   onClose: () => void;
+  onUseAsSource?: (item: VaultItem) => void;
 }
 
-export function ViewerModal({ items, index, onClose }: ViewerProps) {
+export function ViewerModal({ items, index, onClose, onUseAsSource }: ViewerProps) {
   const [page, setPage] = useState(index);
   const bump = useVaultStore((s) => s.bump);
   const item = items[page];
@@ -62,6 +63,12 @@ export function ViewerModal({ items, index, onClose }: ViewerProps) {
             <Ionicons name="trash-outline" size={22} color={colors.danger} />
           </Pressable>
         </View>
+        {onUseAsSource && item ? (
+          <Pressable style={styles.simSourceBtn} onPress={() => onUseAsSource(item)}>
+            <Ionicons name="sparkles" size={15} color={colors.accent} />
+            <Text style={styles.simSourceBtnText}>Sort vault by similar to this</Text>
+          </Pressable>
+        ) : null}
 
         <PagerView
           style={styles.pager}
@@ -181,6 +188,19 @@ const styles = StyleSheet.create({
   topCenter: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
   nameText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   countText: { color: 'rgba(255,255,255,0.6)', fontSize: 12, marginTop: 1 },
+  simSourceBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    alignSelf: 'center',
+    backgroundColor: colors.accentDim,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    marginBottom: 6,
+  },
+  simSourceBtnText: { color: colors.text, fontSize: 12, fontWeight: '600' },
   pager: { flex: 1 },
   pageWrap: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },

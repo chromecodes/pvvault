@@ -146,6 +146,12 @@ export async function importAssets(
         content_hash: hash,
       };
       await insertItem(item);
+
+      // k-NN engine: embed images immediately so they're similarity-searchable
+      if (mediaType === 'image') {
+        const { computeAndStoreEmbedding } = await import('./embeddings');
+        await computeAndStoreEmbedding(item);
+      }
       summary.imported++;
     } catch (e) {
       console.warn('Import failed for', label, e);

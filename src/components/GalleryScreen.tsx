@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -18,7 +18,8 @@ import { ViewerModal } from './ViewerModal';
 import { useVaultItems } from '@/hooks/useVaultItems';
 import { useVaultStore } from '@/lib/store';
 import { importAssets, deleteItemFiles, type ImportProgress } from '@/lib/vault';
-import { deleteItemRows } from '@/lib/db';
+import { deleteItemRows, hasEmbedding } from '@/lib/db';
+import { computeAndStoreEmbedding, rankBySimilarityTo, type SimilarityResult } from '@/lib/embeddings';
 import { formatBytes, formatDate } from '@/lib/format';
 import { colors, spacing } from '@/lib/theme';
 import type { MediaType, SortField, VaultItem, ViewMode } from '@/lib/types';
@@ -39,6 +40,10 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const setSortField = useVaultStore((s) => s.setSortField);
   const setSortDir = useVaultStore((s) => s.setSortDir);
   const bump = useVaultStore((s) => s.bump);
+  const simSourceId = useVaultStore((s) => s.simSourceId);
+  const simSourceName = useVaultStore((s) => s.simSourceName);
+  const setSimSource = useVaultStore((s) => s.setSimSource);
+  const clearSimSource = useVaultStore((s) => s.clearSimSource);
 
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -46,11 +51,61 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
+  const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
   const { width } = useWindowDimensions();
 
   const columns = useMemo(() => {
     return Math.max(2, Math.min(6, Math.floor(width / 130)));
   }, [width]);
+
+  // k-NN similarity ranking (recomputed when source or vault data changes).
+  // sim is tagged with its source id so stale results are ignored during swaps.
+  useEffect(() => {
+    if (!simSourceId) return;
+    const source = items.find((i) => i.id === simSourceId);
+    if (!source) return;
+    let alive = true;
+    rankBySimilarityTo(source)
+      .then((r) => {
+        if (alive) setSim({ sourceId: simSourceId, result: r });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [simSourceId, items]);
+
+  const simActive = !!(sim && sim.sourceId === simSourceId && simSourceId);
+
+  const displayItems = useMemo(() => {
+    if (!simActive || !sim) return items;
+    const orderMap = new Map(sim.result.rankedIds.map((id, i) => [id, i]));
+    const source = items.filter((i) => i.id === simSourceId);
+    const ranked = items
+      .filter((i) => orderMap.has(i.id))
+      .sort((a, b) => orderMap.get(a.id)! - orderMap.get(b.id)!);
+    const rest = items.filter((i) => !orderMap.has(i.id) && i.id !== simSourceId);
+    return [...source, ...ranked, ...rest];
+  }, [items, sim, simSourceId, simActive]);
+
+  const simPercent = (id: string): number | null => {
+    if (!simActive || !sim) return null;
+    const s = sim.result.similarity.get(id);
+    return s === undefined ? null : Math.round(s * 100);
+  };
+
+  const applyAsSource = async (item: VaultItem) => {
+    if (!(await hasEmbedding(item.id))) {
+      const ok = await computeAndStoreEmbedding(item);
+      if (!ok) {
+        Alert.alert('Not ready', 'Could not build the embedding for this image yet.');
+        return;
+      }
+      bump();
+    }
+    setSimSource(item.id, item.name);
+    setViewerIndex(null);
+  };
 
   const toggleSelected = (id: string) => {
     setSelected((prev) => {
@@ -136,6 +191,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   };
 
   const renderItem = ({ item }: { item: VaultItem }) => {
+    const percent = simPercent(item.id);
     if (viewMode === 'grid') {
       return (
         <Pressable
@@ -151,6 +207,11 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
           {item.type === 'video' && (
             <View style={styles.playBadge}>
               <Ionicons name="play" size={14} color="#fff" />
+            </View>
+          )}
+          {percent !== null && !selectMode && (
+            <View style={styles.simBadge}>
+              <Text style={styles.simBadgeText}>{percent}%</Text>
             </View>
           )}
           {selectMode && (
@@ -180,6 +241,8 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
           <View style={[styles.checkWrap, selected.has(item.id) && styles.checkWrapOn]}>
             {selected.has(item.id) && <Ionicons name="checkmark" size={14} color="#fff" />}
           </View>
+        ) : percent !== null ? (
+          <Text style={styles.simRowPercent}>{percent}%</Text>
         ) : (
           <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
         )}
@@ -231,9 +294,18 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       </SafeAreaView>
 
       {/* Content */}
+      {simSourceId ? (
+        <Pressable style={styles.simBanner} onPress={clearSimSource}>
+          <Ionicons name="sparkles" size={14} color={colors.accent} />
+          <Text numberOfLines={1} style={styles.simBannerText}>
+            Similar to: {simSourceName ?? 'source'} — tap to clear
+          </Text>
+          <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+        </Pressable>
+      ) : null}
       <FlashList
         key={viewMode === 'grid' ? `grid-${columns}` : 'list'}
-        data={items}
+        data={displayItems}
         numColumns={viewMode === 'grid' ? columns : 1}
         renderItem={renderItem}
         keyExtractor={(i) => i.id}
@@ -315,11 +387,12 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       </Modal>
 
       {/* Viewer */}
-      {viewerIndex !== null && items.length > 0 && (
+      {viewerIndex !== null && displayItems.length > 0 && (
         <ViewerModal
-          items={items}
+          items={displayItems}
           index={viewerIndex}
           onClose={() => setViewerIndex(null)}
+          onUseAsSource={(item) => void applyAsSource(item)}
         />
       )}
     </View>
@@ -356,6 +429,36 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  simBadge: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    backgroundColor: 'rgba(11,14,19,0.85)',
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: colors.accent,
+  },
+  simBadgeText: { color: colors.accent, fontSize: 10, fontWeight: '700' },
+  simRowPercent: {
+    color: colors.accent,
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  simBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+    backgroundColor: colors.accentDim,
+    borderRadius: 10,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 8,
+  },
+  simBannerText: { flex: 1, color: colors.text, fontSize: 13, fontWeight: '500' },
   checkWrap: {
     position: 'absolute',
     top: 8,

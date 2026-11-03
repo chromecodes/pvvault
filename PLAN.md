@@ -42,19 +42,42 @@ Main feature: k-NN similarity — user picks a "source point" image, everything 
 
 ## Phases
 
-### Phase 0 — Scaffold (~2-3 days)
+### Phase 0 — Scaffold ✅ DONE
 - [x] Environment: JDK 17 + Android SDK 35/36 + adb (user-space install, no sudo)
 - [x] Expo SDK 58 + TS + expo-router scaffold, expo-dev-client added
 - [x] Debug APK builds successfully (app-debug.apk)
-- [ ] Restructure tabs: Images / Videos / Settings
-- [ ] Theme, Zustand, MMKV baseline
-- [ ] Config: allowBackup=false, FLAG_SECURE plugin, minSdk/targetSdk set
+- [x] Tabs: Images / Videos / Settings
+- [x] Theme (dark vault), Zustand prefs in encrypted DB
+- [x] Config: allowBackup=false (plugin), FLAG_SECURE (expo-screen-capture), SQLCipher (expo-sqlite useSQLCipher)
 
-### Environment notes
+### Phase 1 — Secure core ✅ DONE
+- [x] Keystore master key bootstrap (secure-store, 256-bit, generated on first launch)
+- [x] AES-256-GCM streaming encrypt/decrypt (quick-crypto, 1MiB chunks, IV|ct|tag layout)
+- [x] SQLCipher DB + schema (items, settings) + PRAGMA key verification
+- [x] Cache dir management + wipe on background (AppState)
+- [x] Auth-tag verification on decrypt (wrong key/corruption throws)
+
+### Phase 2 — Import pipeline ✅ DONE
+- [x] Multi-select import (photo picker, no permissions needed)
+- [x] Read → encrypt → vault dir → encrypted thumbnail → DB row
+- [x] SHA-256 dedup (skips duplicates, unique index on hash)
+- [x] Import progress UI with per-file status
+- [ ] "Delete original" best-effort (deferred — needs MediaStore intent module)
+
+### Phase 3 — Browse & viewer ✅ DONE
+- [x] Images tab + Videos tab (separate pages)
+- [x] FlashList grid (responsive columns) ⇄ list toggle, persisted in encrypted DB
+- [x] Full-screen pager viewer, pinch-zoom + double-tap (ZoomableImage)
+- [x] expo-video player (basic), pauses on page change
+- [x] Multi-select (long-press), delete w/ confirm, sort menu (4 fields × 2 dirs)
+- [ ] Date-range/size filters (next iteration)
+
+### MVP build notes
 - JAVA_HOME=~/.jdks/jdk-17 (Temurin), ANDROID_HOME=~/Android/Sdk, both in ~/.bashrc
-- Build: `cd android && ./gradlew assembleDebug` (env vars already in ~/.bashrc)
-- APK: `android/app/build/outputs/apk/debug/app-debug.apk`
-- Install on device: `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`
+- Build: `cd android && ./gradlew assembleDebug --max-workers=3` (workers cap = OOM guard)
+- APK: `android/app/build/outputs/apk/debug/app-debug.apk` (~350MB debug; release ≪)
+- Install: `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`
+- package: com.pvvault.app · DB: SQLCipher w/ master key · EXIF date_taken pending
 
 ### Phase 1 — Secure core (~1 week)
 - [ ] Keystore master key bootstrap (secure-store)

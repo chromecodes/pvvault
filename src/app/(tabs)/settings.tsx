@@ -5,6 +5,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { getStats, type VaultStats } from '@/lib/db';
 import { useVaultStore } from '@/lib/store';
 import {
+  backfillEmbeddings,
+  embeddingCoverage,
+  isModelReady,
+  type BackfillProgress,
+} from '@/lib/embeddings';
+import {
   deleteItemFiles,
   decryptedCacheSize,
   ensureVaultDirs,
@@ -23,6 +29,22 @@ export default function SettingsScreen() {
   const [vaultBytes, setVaultBytes] = useState(0);
   const [cacheBytes, setCacheBytes] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [coverage, setCoverage] = useState<{ embedded: number; total: number }>({
+    embedded: 0,
+    total: 0,
+  });
+  const [building, setBuilding] = useState(false);
+  const [buildProgress, setBuildProgress] = useState<BackfillProgress | null>(null);
+  const [modelOk, setModelOk] = useState<boolean | null>(null);
+
+  const refreshCoverage = () => {
+    void embeddingCoverage().then(setCoverage);
+  };
+
+  useEffect(() => {
+    refreshCoverage();
+    void isModelReady().then(setModelOk);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -32,12 +54,29 @@ export default function SettingsScreen() {
         setStats(s);
         setVaultBytes(vaultSizeBytes());
         setCacheBytes(decryptedCacheSize());
+        refreshCoverage();
       })
       .catch((e) => console.warn('stats failed', e));
     return () => {
       alive = false;
     };
   }, [dataVersion, busy]);
+
+  const onBuildIndex = () => {
+    if (building) return;
+    setBuilding(true);
+    setBuildProgress(null);
+    void backfillEmbeddings((p) => setBuildProgress(p))
+      .then(() => {
+        bump();
+      })
+      .catch((e) => Alert.alert('Index build failed', String(e)))
+      .finally(() => {
+        setBuilding(false);
+        setBuildProgress(null);
+        refreshCoverage();
+      });
+  };
 
   const onWipeCache = async () => {
     await wipeCache();
@@ -118,6 +157,49 @@ export default function SettingsScreen() {
           </View>
 
           <View style={styles.card}>
+            <Text style={styles.cardTitle}>Similar images index</Text>
+            <Text style={styles.securityText}>
+              {modelOk === false
+                ? 'Embedding model failed to load on this device.'
+                : `${coverage.embedded} of ${coverage.total} images indexed. New imports are indexed automatically. Pick any image and choose "Sort vault by similar" to find its closest matches.`}
+            </Text>
+            {building ? (
+              <View style={styles.buildRow}>
+                <ActivityIndicator size="small" color={colors.accent} />
+                <Text style={styles.buildText}>
+                  {buildProgress
+                    ? `Indexing ${buildProgress.done} / ${buildProgress.total}…`
+                    : 'Starting…'}
+                </Text>
+              </View>
+            ) : (
+              <Pressable
+                style={[styles.buildButton, coverage.embedded >= coverage.total && styles.buildButtonDone]}
+                onPress={onBuildIndex}
+                disabled={coverage.total === 0 || coverage.embedded >= coverage.total}
+              >
+                <Ionicons
+                  name={coverage.embedded >= coverage.total ? 'checkmark-circle' : 'cube-outline'}
+                  size={16}
+                  color={coverage.embedded >= coverage.total ? colors.ok : colors.accent}
+                />
+                <Text
+                  style={[
+                    styles.buildButtonText,
+                    coverage.embedded >= coverage.total && { color: colors.ok },
+                  ]}
+                >
+                  {coverage.total === 0
+                    ? 'Import images to build the index'
+                    : coverage.embedded >= coverage.total
+                      ? 'Index up to date'
+                      : `Index ${coverage.total - coverage.embedded} remaining images`}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+
+          <View style={styles.card}>
             <Text style={styles.cardTitle}>Security</Text>
             <Text style={styles.securityText}>
               Files are encrypted with AES-256-GCM. The key lives in the Android Keystore and never
@@ -172,6 +254,21 @@ const styles = StyleSheet.create({
   statLabel: { color: colors.text, fontSize: 14, flex: 1 },
   statValue: { color: colors.textMuted, fontSize: 13, fontVariant: ['tabular-nums'] },
   securityText: { color: colors.textMuted, fontSize: 13, lineHeight: 19 },
+  buildRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  buildText: { color: colors.text, fontSize: 13 },
+  buildButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: 10,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 8,
+  },
+  buildButtonDone: { borderColor: colors.ok },
+  buildButtonText: { color: colors.accent, fontSize: 13, fontWeight: '600' },
   actionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: 4 },
   actionText: { color: colors.text, fontSize: 15, fontWeight: '500' },
   divider: { height: 1, backgroundColor: colors.line },

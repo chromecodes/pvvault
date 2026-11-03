@@ -10,7 +10,8 @@ import { usePreventScreenCapture } from 'expo-screen-capture';
 import { ensureVaultDirs } from '@/lib/vault';
 import { ensureCacheDirs, wipeCache } from '@/lib/cache';
 import { getDb } from '@/lib/db';
-import { loadPrefs } from '@/lib/store';
+import { loadPrefs, useVaultStore } from '@/lib/store';
+import { backfillEmbeddings } from '@/lib/embeddings';
 import { VaultDarkTheme, colors } from '@/lib/theme';
 
 SplashScreen.preventAutoHideAsync();
@@ -41,7 +42,17 @@ export default function RootLayout() {
         void wipeCache();
       }
     });
-    return () => sub.remove();
+
+    // Warm up the similarity index in the background after launch.
+    const backfillTimer = setTimeout(() => {
+      void backfillEmbeddings().then(() => {
+        useVaultStore.getState().bump();
+      });
+    }, 2500);
+    return () => {
+      sub.remove();
+      clearTimeout(backfillTimer);
+    };
   }, []);
 
   if (!ready) return null;

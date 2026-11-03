@@ -13,6 +13,11 @@ interface VaultStoreState {
   sortDir: SortDir;
   dataVersion: number;
   prefsLoaded: boolean;
+  /** k-NN similarity: id of the source-point item, null = off */
+  simSourceId: string | null;
+  simSourceName: string | null;
+  setSimSource: (id: string, name: string) => void;
+  clearSimSource: () => void;
   setViewMode: (v: ViewMode) => void;
   setSortField: (f: SortField) => void;
   setSortDir: (d: SortDir) => void;
@@ -25,6 +30,17 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
   sortDir: 'desc',
   dataVersion: 0,
   prefsLoaded: false,
+  simSourceId: null,
+  simSourceName: null,
+  setSimSource: (id, name) => {
+    set({ simSourceId: id, simSourceName: name });
+    void setSetting('simSourceId', id);
+    void setSetting('simSourceName', name);
+  },
+  clearSimSource: () => {
+    set({ simSourceId: null, simSourceName: null });
+    void setSetting('simSourceId', '');
+  },
   setViewMode: (v) => {
     set({ viewMode: v });
     void setSetting('viewMode', v);
@@ -41,10 +57,12 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
 }));
 
 export async function loadPrefs(): Promise<void> {
-  const [viewMode, sortField, sortDir] = await Promise.all([
+  const [viewMode, sortField, sortDir, simSourceId, simSourceName] = await Promise.all([
     getSetting('viewMode'),
     getSetting('sortField'),
     getSetting('sortDir'),
+    getSetting('simSourceId'),
+    getSetting('simSourceName'),
   ]);
   useVaultStore.setState({
     viewMode: viewMode === 'list' ? 'list' : 'grid',
@@ -52,6 +70,8 @@ export async function loadPrefs(): Promise<void> {
       ? (sortField as SortField)
       : 'dateAdded',
     sortDir: sortDir === 'asc' ? 'asc' : 'desc',
+    simSourceId: simSourceId || null,
+    simSourceName: simSourceName || null,
     prefsLoaded: true,
   });
 }

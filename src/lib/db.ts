@@ -9,7 +9,7 @@ import type { MediaType, SortDir, SortField, VaultItem } from './types';
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -76,6 +76,10 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
         value TEXT NOT NULL
       );
     `);
+  }
+  if (current < 2) {
+    // k-NN similarity engine: 1280-d L2-normalized float32 vectors
+    await db.execAsync(`ALTER TABLE items ADD COLUMN embedding BLOB`);
   }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
 }
@@ -190,4 +194,41 @@ export async function setSetting(key: string, value: string): Promise<void> {
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     [key, value]
   );
+}
+
+// ---------- embeddings ----------
+
+export async function setEmbedding(id: string, embedding: Float32Array): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE items SET embedding = ? WHERE id = ?', [
+    new Uint8Array(embedding.buffer, embedding.byteOffset, embedding.byteLength),
+    id,
+  ]);
+}
+
+export async function getImageEmbeddings(): Promise<{ id: string; embedding: Uint8Array }[]> {
+  const db = await getDb();
+  return db.getAllAsync<{ id: string; embedding: Uint8Array }>(
+    'SELECT id, embedding FROM items WHERE type = ? AND embedding IS NOT NULL',
+    ['image']
+  );
+}
+
+export async function getImageEmbeddingCoverage(): Promise<{ embedded: number; total: number }> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ total: number; embedded: number }>(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN embedding IS NOT NULL THEN 1 ELSE 0 END) AS embedded
+     FROM items WHERE type = 'image'`
+  );
+  return { total: row?.total ?? 0, embedded: row?.embedded ?? 0 };
+}
+
+export async function hasEmbedding(id: string): Promise<boolean> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM items WHERE id = ? AND embedding IS NOT NULL',
+    [id]
+  );
+  return (row?.n ?? 0) > 0;
 }
