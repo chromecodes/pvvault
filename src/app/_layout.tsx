@@ -1,18 +1,62 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import '@/lib/polyfills';
+import 'react-native-gesture-handler';
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
+import { Stack, ThemeProvider } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
+import { usePreventScreenCapture } from 'expo-screen-capture';
+import { ensureVaultDirs } from '@/lib/vault';
+import { ensureCacheDirs, wipeCache } from '@/lib/cache';
+import { getDb } from '@/lib/db';
+import { loadPrefs } from '@/lib/store';
+import { VaultDarkTheme, colors } from '@/lib/theme';
 
 SplashScreen.preventAutoHideAsync();
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+export default function RootLayout() {
+  // FLAG_SECURE: no screenshots, no screen recording, blank recents preview.
+  usePreventScreenCapture();
+
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        ensureVaultDirs();
+        ensureCacheDirs();
+        await getDb(); // opens SQLCipher DB, verifies key, migrates
+        await loadPrefs();
+      } catch (e) {
+        console.error('Vault init failed:', e);
+      }
+      setReady(true);
+      SplashScreen.hideAsync();
+    })();
+
+    // Decrypted media must never linger: wipe plaintext cache on background.
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        void wipeCache();
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  if (!ready) return null;
+
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
+    <ThemeProvider value={VaultDarkTheme}>
+      <StatusBar style="light" />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: colors.bg },
+        }}
+      >
+        <Stack.Screen name="(tabs)" />
+      </Stack>
     </ThemeProvider>
   );
 }

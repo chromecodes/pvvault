@@ -1,0 +1,100 @@
+# PVVault — Execution Plan
+
+Private vault app: encrypted images & videos, viewable only inside the app.
+Main feature: k-NN similarity — user picks a "source point" image, everything sorts by closeness to it.
+
+## Locked Decisions
+
+| Decision | Choice |
+|---|---|
+| Framework | React Native + Expo (dev builds via expo-dev-client, not Expo Go) |
+| Language | TypeScript |
+| Navigation | expo-router, tabs: Images / Videos / Settings |
+| Encryption | AES-256-GCM everywhere, key in hardware Keystore via expo-secure-store |
+| Database | op-sqlite with SQLCipher (encrypted metadata + embeddings) |
+| Embeddings | On-device TFLite (react-native-quick-tflite), computed at import |
+| Similarity | k-NN: cosine distance from user-selected source point, switchable anytime |
+| Video | Basic player only (expo-video). Categorization (party/pool/dinner, who appears) = later update |
+| Target | Android 12+ (API 31) primary; best-effort below (test on ~Android 9/10, keep if stable) |
+| Backups | No OS auto-backup (allowBackup=false) + user-initiated encrypted export bundle |
+
+## Stack Detail
+
+- **State**: Zustand + react-native-mmkv (encrypted) for prefs
+- **Lists**: @shopify/flash-list for grid/list views
+- **Crypto**: react-native-quick-crypto (JSI, fast AES-GCM, scrypt/PBKDF2)
+- **Thumbnails**: expo-image-manipulator on decrypted temp files
+- **Viewer**: react-native-pager-view + gesture-handler/reanimated (pinch zoom)
+- **Crash/reporting**: Sentry (optional, privacy-conscious)
+
+## Security Model
+
+1. One random 256-bit Vault Master Key, generated on first launch, stored in
+   expo-secure-store (hardware-backed Android Keystore).
+2. Every vault file: AES-256-GCM, per-file random nonce, UUID filenames.
+3. SQLite DB: SQLCipher-encrypted with a DB key derived from Keystore.
+4. Decrypted files exist only in a private cache dir, wiped on app lock /
+   background / exit. Nothing ever touches MediaStore or shared storage.
+5. FLAG_SECURE: no screenshots, no app preview in recents.
+6. allowBackup=false + explicit backup rules → no OS cloud backup of vault.
+7. User export: passphrase → scrypt → AES-GCM encrypted bundle (files + DB),
+   importable only inside the app.
+
+## Phases
+
+### Phase 0 — Scaffold (~2-3 days)
+- [x] Environment: JDK 17 + Android SDK 35/36 + adb (user-space install, no sudo)
+- [x] Expo SDK 58 + TS + expo-router scaffold, expo-dev-client added
+- [x] Debug APK builds successfully (app-debug.apk)
+- [ ] Restructure tabs: Images / Videos / Settings
+- [ ] Theme, Zustand, MMKV baseline
+- [ ] Config: allowBackup=false, FLAG_SECURE plugin, minSdk/targetSdk set
+
+### Environment notes
+- JAVA_HOME=~/.jdks/jdk-17 (Temurin), ANDROID_HOME=~/Android/Sdk, both in ~/.bashrc
+- Build: `cd android && ./gradlew assembleDebug` (env vars already in ~/.bashrc)
+- APK: `android/app/build/outputs/apk/debug/app-debug.apk`
+- Install on device: `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`
+
+### Phase 1 — Secure core (~1 week)
+- [ ] Keystore master key bootstrap (secure-store)
+- [ ] AES-256-GCM encrypt/decrypt service (quick-crypto)
+- [ ] SQLCipher DB + schema: VaultItem(id, type, name, size, w, h, duration,
+      dateTaken, dateAdded, contentHash, path, thumbPath, embedding BLOB)
+- [ ] Cache dir management + wipe on lock/background
+- [ ] Unit tests for crypto round-trip
+
+### Phase 2 — Import pipeline (~1 week)
+- [ ] Multi-select import (image picker / SAF)
+- [ ] Read → encrypt → write to vault dir → thumbnail → DB row
+- [ ] SHA-256 dedup detection
+- [ ] "Delete original" best-effort (MediaStore delete request)
+- [ ] Import progress UI, batch queue
+
+### Phase 3 — Browse & viewer (~1-1.5 weeks)
+- [ ] Images tab + Videos tab (separate pages)
+- [ ] FlashList grid ⇄ list toggle, persisted
+- [ ] Full-screen pager viewer, pinch-zoom
+- [ ] expo-video player (basic)
+- [ ] Multi-select, delete w/ confirm, details sheet
+
+### Phase 4 — Sort, filter, k-NN similarity ⭐ (~1.5-2 weeks)
+- [ ] Sort: date added / date taken / name / size (asc/desc)
+- [ ] Filters: type, date range, size range
+- [ ] Embedding compute at import + WorkManager-style backfill for old items
+- [ ] **k-NN source point**: tap any image → "Sort by similar" → vault ranked
+      by cosine distance from source; switch source anytime; K/threshold control
+- [ ] "Find similar to this" action + near-duplicate clusters (dist ≈ 0)
+
+### Phase 5 — Hardening & release (~1 week)
+- [ ] App lock: biometric + PIN, auto-lock on background
+- [ ] Encrypted export/import bundle
+- [ ] Large-vault perf pass (paging, embeddings in typed arrays)
+- [ ] Test matrix: Android 12/13/14/15 primary, 9/10 best-effort
+- [ ] Release build, signing, Play Store metadata
+
+## Later Updates (roadmap, not v1)
+- Video categorization ML (party / pool / dinner) + face recognition ("who appears")
+- Semantic search (CLIP-style: "find beach photos")
+- Tags/albums, trash with recovery
+- Local streaming server for zero-decrypt-to-disk video playback
