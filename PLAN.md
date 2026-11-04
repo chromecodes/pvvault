@@ -101,13 +101,27 @@ Main feature: k-NN similarity — user picks a "source point" image, everything 
 - [ ] expo-video player (basic)
 - [ ] Multi-select, delete w/ confirm, details sheet
 
-### Phase 4 — Sort, filter, k-NN similarity ⭐ (~1.5-2 weeks)
-- [ ] Sort: date added / date taken / name / size (asc/desc)
-- [ ] Filters: type, date range, size range
-- [ ] Embedding compute at import + WorkManager-style backfill for old items
-- [ ] **k-NN source point**: tap any image → "Sort by similar" → vault ranked
-      by cosine distance from source; switch source anytime; K/threshold control
-- [ ] "Find similar to this" action + near-duplicate clusters (dist ≈ 0)
+### Phase 4 — Sort, filter, k-NN similarity ⭐ ✅ CORE DONE
+- [x] **Model**: MobileNetV2 feature vector, 1280-d, exported via torch+onnx2tf → fp16 TFLite
+      (4.5MB, `assets/models/mobilenet_v2_fv.tflite`, validated vs PyTorch: cosine 1.000000)
+- [x] Runtime: react-native-fast-tflite (Nitro) — ORT-RN rejected (Expo 54+ Android bugs)
+- [x] Preprocessing: decrypt → 224×224 → jpeg-js decode → ImageNet-normalize (NHWC)
+- [x] Embedding computed at import + background backfill on launch (2.5s delay, cancellable)
+- [x] DB migration v2: `embedding BLOB`, L2-normalized; dot-product = cosine similarity
+- [x] **k-NN source point**: viewer → "Sort vault by similar to this" → ranked gallery with
+      similarity % badges; switch source anytime; banner chip to clear
+- [x] Settings: index coverage card + manual "Index N remaining" builder
+- [ ] EXIF date_taken extraction (still pending)
+- [ ] Near-duplicate cluster view (data already supports it — distances ≈ 0)
+- [ ] Filters: date range, size range
+
+### Phase 4 build notes
+- Model provenance: torchvision MobileNetV2 IMAGENET1K_V2 → ONNX (torch 2.14) → onnx2tf 1.28.8
+- Conversion env: ~/onnx2tf-env (python3.10, TF 2.21, torch CPU)
+- OOM guards on this 14GB machine: reactNativeArchitectures=arm64-v8a (dev builds),
+  --max-workers=2, org.gradle.parallel=false, CMAKE_BUILD_PARALLEL_LEVEL=2
+- Debug APK streams the .tflite asset from Metro (fast-tflite supports http asset URLs);
+  release builds embed it in the APK
 
 ### Phase 5 — Hardening & release (~1 week)
 - [ ] App lock: biometric + PIN, auto-lock on background
