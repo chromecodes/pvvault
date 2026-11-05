@@ -8,7 +8,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Thumb } from '@/components/Thumb';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { setStoryPins } from '@/lib/db';
-import { mediaFileFor, thumbFileFor } from '@/lib/vault';
+import { frameFileFor, mediaFileFor, thumbFileFor } from '@/lib/vault';
 import { colors, spacing } from '@/lib/theme';
 import type { Story, VaultItem } from '@/lib/types';
 
@@ -37,17 +37,19 @@ export default function StoryScreen() {
   // slideshows use full-resolution originals. Next frames are prefetched so
   // cuts are instant — no transition, no blink.
   const intervalMs = Math.max(8, Math.round(1000 / fps));
-  const useThumbFrames = fps > 5;
+  // fast playback (>10 fps): 512px thumbs (decode ~5ms) — quality irrelevant at speed
+  // slow playback: 1080px story frames (decode ~30ms) — quality matters here
+  const fastMode = fps > 10;
   const elapsedRef = useRef(0);
   const startRef = useRef(0);
 
   const frameUri = (i: number): string | null => {
     if (!story) return null;
     const item = story.items[((i % story.items.length) + story.items.length) % story.items.length];
-    if (useThumbFrames) {
-      const t = thumbFileFor(item);
-      if (t && t.exists) return t.uri;
-    }
+    const first = fastMode ? thumbFileFor(item) : frameFileFor(item);
+    const second = fastMode ? frameFileFor(item) : thumbFileFor(item);
+    if (first && first.exists) return first.uri;
+    if (second && second.exists) return second.uri;
     const f = mediaFileFor(item);
     return f.exists ? f.uri : null;
   };
@@ -92,7 +94,7 @@ export default function StoryScreen() {
       if (uri) void Image.prefetch(uri);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, story, useThumbFrames]);
+  }, [index, story, fastMode]);
 
   const current = story?.items[Math.min(index, (story?.items.length ?? 1) - 1)];
 
