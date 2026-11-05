@@ -258,12 +258,15 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     });
   };
 
-  // Pinch to resize grid density (zoom in => fewer, larger cells)
-  const pinch = Gesture.Pinch().onEnd((e) => {
-    if (!isGrid) return;
-    if (e.scale > 1.15) setColumns(columns - 1);
-    else if (e.scale < 0.87) setColumns(columns + 1);
-  });
+  // Pinch to resize grid density (zoom in => fewer, larger cells).
+  // runOnJS(true): the callback calls JS store actions — must not be workletized.
+  const pinch = Gesture.Pinch()
+    .runOnJS(true)
+    .onEnd((e) => {
+      if (!isGrid) return;
+      if (e.scale > 1.15) setColumns(columns - 1);
+      else if (e.scale < 0.87) setColumns(columns + 1);
+    });
 
   const tileWidth = Math.max(40, (winWidth - 16) / columns - 4);
   const clampRatio = (r: number) => Math.max(0.45, Math.min(2.4, r));
