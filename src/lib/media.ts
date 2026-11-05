@@ -1,7 +1,6 @@
-import { File } from 'expo-file-system';
 import { decryptFileTo, getMasterKey } from './crypto';
 import { mediaCacheFile } from './cache';
-import { vaultDir } from './vault';
+import { encryptedFileFor } from './vault';
 import type { VaultItem } from './types';
 
 /**
@@ -14,7 +13,7 @@ export async function ensureDecryptedMedia(item: VaultItem): Promise<string | nu
     const dest = mediaCacheFile(item.id, item.ext);
     if (!dest.exists) {
       const key = await getMasterKey();
-      const enc = new File(vaultDir, item.file_path);
+      const enc = encryptedFileFor(item);
       await decryptFileTo(enc, dest, key);
     }
     return dest.uri;

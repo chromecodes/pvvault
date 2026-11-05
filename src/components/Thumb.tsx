@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
-import { File } from 'expo-file-system';
 import { Ionicons } from '@expo/vector-icons';
 import { decryptBytes, getMasterKey } from '@/lib/crypto';
 import { thumbCacheFile } from '@/lib/cache';
-import { vaultDir } from '@/lib/vault';
+import { encryptedThumbFor } from '@/lib/vault';
 import { formatDuration } from '@/lib/format';
 import { colors } from '@/lib/theme';
 import type { VaultItem } from '@/lib/types';
@@ -26,8 +25,8 @@ async function ensureThumbDecrypted(item: VaultItem): Promise<string | null> {
   if (!p) {
     p = (async () => {
       try {
-        const enc = new File(vaultDir, item.thumb_path!);
-        if (!enc.exists) return null;
+        const enc = encryptedThumbFor(item);
+        if (!enc || !enc.exists) return null;
         const key = await getMasterKey();
         const bytes = decryptBytes(await enc.bytes(), key);
         const out = thumbCacheFile(item.id);

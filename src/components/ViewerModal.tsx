@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { File } from 'expo-file-system';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import PagerView from 'react-native-pager-view';
 import { Ionicons } from '@expo/vector-icons';
 import { decryptFileTo, getMasterKey } from '@/lib/crypto';
 import { mediaCacheFile } from '@/lib/cache';
-import { vaultDir, deleteItemFiles } from '@/lib/vault';
+import { encryptedFileFor, deleteItemFiles } from '@/lib/vault';
 import { deleteItemRows } from '@/lib/db';
 import { useVaultStore } from '@/lib/store';
 import { colors } from '@/lib/theme';
@@ -111,7 +110,7 @@ function useDecryptedMedia(item: VaultItem, shouldLoad: boolean): string | null 
         const dest = mediaCacheFile(item.id, item.ext);
         if (!dest.exists) {
           const key = await getMasterKey();
-          const enc = new File(vaultDir, item.file_path);
+          const enc = encryptedFileFor(item);
           await decryptFileTo(enc, dest, key);
         }
         if (alive) setUri(dest.uri);

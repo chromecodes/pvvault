@@ -163,16 +163,26 @@ export async function importAssets(
   return summary;
 }
 
+/** Resolves an item's encrypted file against the correct vault subdirectory. */
+export function encryptedFileFor(item: VaultItem): File {
+  return new File(vaultFilesDir, item.file_path);
+}
+
+/** Resolves an item's encrypted thumbnail (or null when it has none). */
+export function encryptedThumbFor(item: VaultItem): File | null {
+  return item.thumb_path ? new File(vaultThumbsDir, item.thumb_path) : null;
+}
+
 /** Delete vault files + cache entries for the given items. Rows are deleted by the caller. */
 export async function deleteItemFiles(items: VaultItem[]): Promise<void> {
   for (const item of items) {
     try {
-      const enc = new File(vaultDir, item.file_path);
+      const enc = encryptedFileFor(item);
       if (enc.exists) enc.delete();
     } catch {}
-    if (item.thumb_path) {
+    const thumb = encryptedThumbFor(item);
+    if (thumb) {
       try {
-        const thumb = new File(vaultDir, item.thumb_path);
         if (thumb.exists) thumb.delete();
       } catch {}
     }
