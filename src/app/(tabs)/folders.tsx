@@ -6,7 +6,7 @@ import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useVaultStore } from '@/lib/store';
 import { createFolder, deleteFolder, folderItemCounts, listFolders } from '@/lib/db';
-import { importZip } from '@/lib/vault';
+import { importZip, isZipFile } from '@/lib/vault';
 import { ImportProgressOverlay } from '@/components/ImportProgressOverlay';
 import { TextInputModal } from '@/components/TextInputModal';
 import { colors, spacing } from '@/lib/theme';
@@ -64,7 +64,7 @@ export default function FoldersScreen() {
       const picked = await File.pickFileAsync();
       if (picked.canceled || !picked.result) return;
       const pickedFile = picked.result;
-      if (!pickedFile.name.toLowerCase().endsWith('.zip')) {
+      if (!(await isZipFile(pickedFile))) {
         Alert.alert('Not a ZIP', 'Please pick a .zip archive.');
         return;
       }

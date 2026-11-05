@@ -135,3 +135,18 @@ Main feature: k-NN similarity — user picks a "source point" image, everything 
 - Semantic search (CLIP-style: "find beach photos")
 - Tags/albums, trash with recovery
 - Local streaming server for zero-decrypt-to-disk video playback
+
+## Update 1 — Folders + ZIP import (built, pending device verification)
+- [x] DB migration v3: folders (nested, parent_id) + items.folder_id
+- [x] Folders tab: root list w/ counts, create, delete (long-press; contents preserved:
+      items -> unfiled, subfolders -> up one level)
+- [x] Folder screen (`/folder/[id]`): subfolders + grid, import picker/zip into folder,
+      create subfolder, select -> move/delete
+- [x] Move flow: FolderPickerModal (breadcrumb nav, inline create, self-target disabled)
+      from Images/Videos/Folders select mode
+- [x] ZIP import: fflate unzipSync (pure JS, no native rebuild), File.pickFileAsync,
+      archive folder structure recreated via ensureFolderPath, __MACOSX/hidden skipped,
+      dedup by hash, 150MB guard (whole-archive-in-memory MVP limit -> native lib later)
+- [x] Images/Videos tabs remain global (all items); Folders = organization view
+- [ ] Verify on device: create/move/zip flows
+- [ ] Rename folders; drag & drop; folder-aware sort/filter depth

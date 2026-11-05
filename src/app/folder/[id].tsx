@@ -21,7 +21,7 @@ import {
   listItemsInFolder,
   moveItemsToFolder,
 } from '@/lib/db';
-import { importAssets, importZip, deleteItemFiles, type ImportProgress } from '@/lib/vault';
+import { importAssets, importZip, deleteItemFiles, isZipFile, type ImportProgress } from '@/lib/vault';
 import { colors, spacing } from '@/lib/theme';
 import type { Folder, VaultItem } from '@/lib/types';
 
@@ -105,7 +105,7 @@ export default function FolderScreen() {
       const picked = await File.pickFileAsync();
       if (picked.canceled || !picked.result) return;
       const pickedFile = picked.result;
-      if (!pickedFile.name.toLowerCase().endsWith('.zip')) {
+      if (!(await isZipFile(pickedFile))) {
         Alert.alert('Not a ZIP', 'Please pick a .zip archive.');
         return;
       }

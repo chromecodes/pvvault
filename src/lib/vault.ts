@@ -1,4 +1,4 @@
-import { File, Directory, Paths } from 'expo-file-system';
+import { File, Directory, Paths, FileMode } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
@@ -58,6 +58,24 @@ export function mediaTypeForName(name: string): MediaType | null {
 }
 
 const MAX_ZIP_BYTES = 150 * 1024 * 1024; // MVP guard: whole-archive lives in memory
+
+/** Checks the ZIP magic signature (PK\x03\x04) — display names from SAF are unreliable. */
+export async function isZipFile(file: File): Promise<boolean> {
+  if (file.name.toLowerCase().endsWith('.zip')) return true;
+  try {
+    const handle = file.open(FileMode.ReadOnly);
+    try {
+      const head = await handle.readBytes(4);
+      return (
+        head.length === 4 && head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04
+      );
+    } finally {
+      handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
 
 function extFromName(name: string, fallback: string): string {
   const dot = name.lastIndexOf('.');
