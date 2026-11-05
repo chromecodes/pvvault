@@ -4,15 +4,8 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { unzipSync } from 'fflate';
 import { dimsFromBytes } from './imageDims';
-import {
-  encryptBytes,
-  encryptFileTo,
-  getMasterKey,
-  randomId,
-  sha256File,
-} from './crypto';
+import { decryptBytes, decryptFileTo, getMasterKey, randomId, sha256File } from './crypto';
 import { ensureFolderPath, findByHash, insertItem } from './db';
-import { cacheSizeBytes, ensureCacheDirs, wipeCache } from './cache';
 import type { ImportProgress, ImportSummary, MediaType, VaultItem } from './types';
 
 export type { ImportProgress, ImportSummary };
@@ -112,9 +105,7 @@ export async function importFiles(
   files: ImportFile[],
   onProgress?: (p: ImportProgress) => void
 ): Promise<ImportSummary> {
-  const key = await getMasterKey();
   ensureVaultDirs();
-  ensureCacheDirs();
 
   const summary: ImportSummary = { imported: 0, skipped: 0, failed: 0 };
   const total = files.length;
@@ -135,19 +126,22 @@ export async function importFiles(
 
       const id = randomId();
       const ext = extFromName(file.name, file.mediaType === 'video' ? 'mp4' : 'jpg');
-      const encFile = new File(vaultFilesDir, `${id}.${ext}`);
-      await encryptFileTo(file.uri, encFile, key);
+      const destFile = new File(vaultFilesDir, `${id}.${ext}`);
+      // Store the ORIGINAL source bytes as-is (no per-file crypto): the vault
+      // relies on the app sandbox + OS file-based encryption + encrypted metadata.
+      if (destFile.exists) destFile.delete();
+      new File(file.uri).copy(destFile);
 
-      // Thumbnail (encrypted too)
+      // Thumbnail (plain JPEG)
       const thumbBytes =
         file.mediaType === 'image'
           ? await makeImageThumbBytes(file.uri)
           : await makeVideoThumbBytes(file.uri, null);
       let thumbPath: string | null = null;
       if (thumbBytes && thumbBytes.length > 0) {
-        const thumbFile = new File(vaultThumbsDir, `${id}.th.enc`);
-        await thumbFile.write(await encryptBytes(thumbBytes, key));
-        thumbPath = `${id}.th.enc`;
+        const thumbFile = new File(vaultThumbsDir, `${id}.th.jpg`);
+        await thumbFile.write(thumbBytes);
+        thumbPath = `${id}.th.jpg`;
       }
 
       const item: VaultItem = {
@@ -308,32 +302,80 @@ export async function importZip(
   return summary;
 }
 
-/** Resolves an item's encrypted file against the correct vault subdirectory. */
-export function encryptedFileFor(item: VaultItem): File {
+/** Resolves an item's media file inside the vault. */
+export function mediaFileFor(item: VaultItem): File {
   return new File(vaultFilesDir, item.file_path);
 }
 
-/** Resolves an item's encrypted thumbnail (or null when it has none). */
-export function encryptedThumbFor(item: VaultItem): File | null {
+/** Resolves an item's thumbnail (or null when it has none). */
+export function thumbFileFor(item: VaultItem): File | null {
   return item.thumb_path ? new File(vaultThumbsDir, item.thumb_path) : null;
+}
+
+/**
+ * One-time migration: vault files created before the plain-storage change are
+ * AES-GCM encrypted; decrypt them in place (ciphertext -> original bytes).
+ * Gated by PRAGMA user_version so it runs exactly once.
+ */
+export async function migrateEncryptedFilesToPlain(): Promise<void> {
+  const { getDb } = await import('./db');
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  if ((row?.user_version ?? 0) >= 4) return;
+
+  const key = await getMasterKey();
+  const items = await db.getAllAsync<VaultItem>(
+    'SELECT id, file_path, thumb_path FROM items'
+  );
+  const tmpDir = new Directory(Paths.cache, 'migration');
+  if (tmpDir.exists) tmpDir.delete();
+  tmpDir.create();
+
+  for (const item of items) {
+    try {
+      // media
+      const enc = new File(vaultFilesDir, item.file_path);
+      if (enc.exists) {
+        const tmp = new File(tmpDir, item.file_path);
+        await decryptFileTo(enc, tmp, key);
+        enc.delete();
+        tmp.move(enc);
+      }
+      // thumb
+      if (item.thumb_path) {
+        const thumbEnc = new File(vaultThumbsDir, item.thumb_path);
+        if (thumbEnc.exists) {
+          const plain = decryptBytes(await thumbEnc.bytes(), key);
+          const plainPath = item.thumb_path.replace(/\.enc$/, '.jpg');
+          const thumbPlain = new File(vaultThumbsDir, plainPath);
+          if (thumbPlain.exists) thumbPlain.delete();
+          await thumbPlain.write(plain);
+          thumbEnc.delete();
+          await db.runAsync('UPDATE items SET thumb_path = ? WHERE id = ?', [plainPath, item.id]);
+        }
+      }
+    } catch (e) {
+      console.warn('migration failed for', item.id, e);
+    }
+  }
+  if (tmpDir.exists) tmpDir.delete();
+  await db.execAsync('PRAGMA user_version = 4');
 }
 
 /** Delete vault files + cache entries for the given items. Rows are deleted by the caller. */
 export async function deleteItemFiles(items: VaultItem[]): Promise<void> {
   for (const item of items) {
     try {
-      const enc = encryptedFileFor(item);
-      if (enc.exists) enc.delete();
+      const f = mediaFileFor(item);
+      if (f.exists) f.delete();
     } catch {}
-    const thumb = encryptedThumbFor(item);
+    const thumb = thumbFileFor(item);
     if (thumb) {
       try {
         if (thumb.exists) thumb.delete();
       } catch {}
     }
   }
-  // Simplest correct cache policy: drop all decrypted copies.
-  await wipeCache();
 }
 
 /** Nuclear option: remove every vault file + row + decrypted cache. */
@@ -345,7 +387,6 @@ export async function wipeVault(): Promise<void> {
       vaultDir.delete();
     } catch {}
   }
-  await wipeCache();
   ensureVaultDirs();
 }
 
@@ -355,8 +396,4 @@ export function vaultSizeBytes(): number {
   } catch {
     return 0;
   }
-}
-
-export function decryptedCacheSize(): number {
-  return cacheSizeBytes();
 }

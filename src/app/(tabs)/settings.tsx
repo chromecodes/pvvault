@@ -3,21 +3,21 @@ import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'rea
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { getStats, type VaultStats } from '@/lib/db';
-import { useVaultStore } from '@/lib/store';
+import {
+  STORY_FPS,
+  STORY_PACES,
+  STORY_THRESHOLDS,
+  useVaultStore,
+  type StoryFit,
+} from '@/lib/store';
+
 import {
   backfillEmbeddings,
   embeddingCoverage,
   isModelReady,
   type BackfillProgress,
 } from '@/lib/embeddings';
-import {
-  deleteItemFiles,
-  decryptedCacheSize,
-  ensureVaultDirs,
-  vaultSizeBytes,
-  wipeVault,
-} from '@/lib/vault';
-import { wipeCache } from '@/lib/cache';
+import { deleteItemFiles, ensureVaultDirs, vaultSizeBytes, wipeVault } from '@/lib/vault';
 import { formatBytes } from '@/lib/format';
 import { colors, spacing } from '@/lib/theme';
 import type { VaultItem } from '@/lib/types';
@@ -25,9 +25,16 @@ import type { VaultItem } from '@/lib/types';
 export default function SettingsScreen() {
   const dataVersion = useVaultStore((s) => s.dataVersion);
   const bump = useVaultStore((s) => s.bump);
+  const storyThreshold = useVaultStore((s) => s.storyThreshold);
+  const setStoryThreshold = useVaultStore((s) => s.setStoryThreshold);
+  const storyPace = useVaultStore((s) => s.storyPace);
+  const setStoryPace = useVaultStore((s) => s.setStoryPace);
+  const storyFps = useVaultStore((s) => s.storyFps);
+  const setStoryFps = useVaultStore((s) => s.setStoryFps);
+  const storyFit = useVaultStore((s) => s.storyFit);
+  const setStoryFit = useVaultStore((s) => s.setStoryFit);
   const [stats, setStats] = useState<VaultStats | null>(null);
   const [vaultBytes, setVaultBytes] = useState(0);
-  const [cacheBytes, setCacheBytes] = useState(0);
   const [busy, setBusy] = useState(false);
   const [coverage, setCoverage] = useState<{ embedded: number; total: number }>({
     embedded: 0,
@@ -53,7 +60,6 @@ export default function SettingsScreen() {
         if (!alive) return;
         setStats(s);
         setVaultBytes(vaultSizeBytes());
-        setCacheBytes(decryptedCacheSize());
         refreshCoverage();
       })
       .catch((e) => console.warn('stats failed', e));
@@ -76,12 +82,6 @@ export default function SettingsScreen() {
         setBuildProgress(null);
         refreshCoverage();
       });
-  };
-
-  const onWipeCache = async () => {
-    await wipeCache();
-    setCacheBytes(decryptedCacheSize());
-    Alert.alert('Cache cleared', 'All decrypted copies were removed.');
   };
 
   const onWipeVault = () => {
@@ -153,7 +153,6 @@ export default function SettingsScreen() {
               value={stats ? `${stats.videos} · ${formatBytes(stats.videoBytes)}` : '…'}
             />
             <StatRow icon="folder-outline" label="Encrypted data on disk" value={formatBytes(vaultBytes)} />
-            <StatRow icon="sparkles-outline" label="Decrypted cache" value={formatBytes(cacheBytes)} />
           </View>
 
           <View style={styles.card}>
@@ -200,6 +199,74 @@ export default function SettingsScreen() {
           </View>
 
           <View style={styles.card}>
+            <Text style={styles.cardTitle}>Stories</Text>
+            <Text style={styles.securityText}>
+              Grouping threshold — how visually similar images must be to share a story.
+            </Text>
+            <View style={styles.chipRow}>
+              {STORY_THRESHOLDS.map(([value, label]) => {
+                const active = Math.abs(storyThreshold - value) < 0.001;
+                return (
+                  <Pressable
+                    key={label}
+                    style={[styles.chip, active && styles.chipOn]}
+                    onPress={() => setStoryThreshold(value)}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextOn]}>
+                      {label} · {value.toFixed(2)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.securityText}>Slideshow pace (seconds per image)</Text>
+            <View style={styles.chipRow}>
+              {STORY_PACES.map((p) => {
+                const active = Math.abs(storyPace - p) < 0.001;
+                return (
+                  <Pressable
+                    key={p}
+                    style={[styles.chip, active && styles.chipOn]}
+                    onPress={() => setStoryPace(p)}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextOn]}>{p}s</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.securityText}>Frames per second (player + export)</Text>
+            <View style={styles.chipRow}>
+              {STORY_FPS.map((f) => {
+                const active = storyFps === f;
+                return (
+                  <Pressable
+                    key={f}
+                    style={[styles.chip, active && styles.chipOn]}
+                    onPress={() => setStoryFps(f)}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextOn]}>{f}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.securityText}>Image fit</Text>
+            <View style={styles.chipRow}>
+              {(['contain', 'cover', 'fill'] as StoryFit[]).map((f) => {
+                const active = storyFit === f;
+                return (
+                  <Pressable
+                    key={f}
+                    style={[styles.chip, active && styles.chipOn]}
+                    onPress={() => setStoryFit(f)}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextOn]}>{f}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={styles.card}>
             <Text style={styles.cardTitle}>Security</Text>
             <Text style={styles.securityText}>
               Files are encrypted with AES-256-GCM. The key lives in the Android Keystore and never
@@ -209,11 +276,6 @@ export default function SettingsScreen() {
           </View>
 
           <View style={styles.card}>
-            <Pressable style={styles.actionRow} onPress={() => void onWipeCache()}>
-              <Ionicons name="refresh-outline" size={20} color={colors.text} />
-              <Text style={styles.actionText}>Clear decrypted cache</Text>
-            </Pressable>
-            <View style={styles.divider} />
             <Pressable style={styles.actionRow} onPress={onWipeVault}>
               <Ionicons name="warning-outline" size={20} color={colors.danger} />
               <Text style={[styles.actionText, { color: colors.danger }]}>Delete entire vault</Text>
@@ -273,4 +335,15 @@ const styles = StyleSheet.create({
   actionText: { color: colors.text, fontSize: 15, fontWeight: '500' },
   divider: { height: 1, backgroundColor: colors.line },
   footer: { color: colors.textMuted, fontSize: 11, textAlign: 'center', marginTop: 'auto', paddingBottom: spacing.lg },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  chipOn: { backgroundColor: colors.accentDim, borderColor: colors.accent },
+  chipText: { color: colors.textMuted, fontSize: 12, fontWeight: '500' },
+  chipTextOn: { color: colors.accent, fontWeight: '700' },
 });

@@ -2,13 +2,11 @@ import '@/lib/polyfills';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { useEffect, useState } from 'react';
-import { AppState } from 'react-native';
 import { Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { usePreventScreenCapture } from 'expo-screen-capture';
-import { ensureVaultDirs } from '@/lib/vault';
-import { ensureCacheDirs, wipeCache } from '@/lib/cache';
+import { ensureVaultDirs, migrateEncryptedFilesToPlain } from '@/lib/vault';
 import { getDb } from '@/lib/db';
 import { loadPrefs, useVaultStore } from '@/lib/store';
 import { backfillEmbeddings } from '@/lib/embeddings';
@@ -26,8 +24,8 @@ export default function RootLayout() {
     (async () => {
       try {
         ensureVaultDirs();
-        ensureCacheDirs();
-        await getDb(); // opens SQLCipher DB, verifies key, migrates
+        await getDb(); // opens SQLCipher DB, verifies key, migrates schema
+        await migrateEncryptedFilesToPlain(); // one-time: legacy AES files -> originals
         await loadPrefs();
       } catch (e) {
         console.error('Vault init failed:', e);
@@ -36,13 +34,6 @@ export default function RootLayout() {
       SplashScreen.hideAsync();
     })();
 
-    // Decrypted media must never linger: wipe plaintext cache on background.
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'background') {
-        void wipeCache();
-      }
-    });
-
     // Warm up the similarity index in the background after launch.
     const backfillTimer = setTimeout(() => {
       void backfillEmbeddings().then(() => {
@@ -50,7 +41,6 @@ export default function RootLayout() {
       });
     }, 2500);
     return () => {
-      sub.remove();
       clearTimeout(backfillTimer);
     };
   }, []);

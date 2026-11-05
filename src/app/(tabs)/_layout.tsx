@@ -32,6 +32,15 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="stories"
+        options={{
+          title: 'Stories',
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="sparkles-outline" size={size} color={color as string} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="folders"
         options={{
           title: 'Folders',

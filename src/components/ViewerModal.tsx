@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import PagerView from 'react-native-pager-view';
 import { Ionicons } from '@expo/vector-icons';
-import { decryptFileTo, getMasterKey } from '@/lib/crypto';
-import { mediaCacheFile } from '@/lib/cache';
-import { encryptedFileFor, deleteItemFiles } from '@/lib/vault';
+import { mediaFileFor, deleteItemFiles } from '@/lib/vault';
 import { deleteItemRows } from '@/lib/db';
 import { useVaultStore } from '@/lib/store';
 import { colors } from '@/lib/theme';
@@ -100,42 +98,24 @@ function MediaPage({
   return <ImagePage item={item} shouldLoad={shouldLoad} />;
 }
 
-function useDecryptedMedia(item: VaultItem, shouldLoad: boolean): string | null {
-  const [uri, setUri] = useState<string | null>(null);
-  useEffect(() => {
-    if (!shouldLoad) return;
-    let alive = true;
-    (async () => {
-      try {
-        const dest = mediaCacheFile(item.id, item.ext);
-        if (!dest.exists) {
-          const key = await getMasterKey();
-          const enc = encryptedFileFor(item);
-          await decryptFileTo(enc, dest, key);
-        }
-        if (alive) setUri(dest.uri);
-      } catch (e) {
-        console.warn('decrypt failed', e);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [item, shouldLoad]);
-  return uri;
-}
-
 function ImagePage({ item, shouldLoad }: { item: VaultItem; shouldLoad: boolean }) {
-  const uri = useDecryptedMedia(item, shouldLoad);
-  if (!uri) {
+  const file = mediaFileFor(item);
+  if (!shouldLoad) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator color={colors.accent} />
-        <Text style={styles.hintText}>Decrypting…</Text>
+        <Text style={styles.hintText}>Swipe</Text>
       </View>
     );
   }
-  return <ZoomableImage uri={uri} style={StyleSheet.absoluteFill} />;
+  if (!file.exists) {
+    return (
+      <View style={styles.center}>
+        <Ionicons name="alert-circle-outline" size={40} color={colors.danger} />
+        <Text style={styles.hintText}>File missing</Text>
+      </View>
+    );
+  }
+  return <ZoomableImage uri={file.uri} style={StyleSheet.absoluteFill} />;
 }
 
 function VideoPage({
@@ -147,29 +127,25 @@ function VideoPage({
   shouldLoad: boolean;
   isActive: boolean;
 }) {
-  const uri = useDecryptedMedia(item, shouldLoad);
-  const player = useVideoPlayer(null);
-
-  useEffect(() => {
-    if (uri) {
-      player.replace({ uri });
-    }
-  }, [uri, player]);
+  const file = mediaFileFor(item);
+  const player = useVideoPlayer(file.exists && shouldLoad ? file.uri : null);
 
   useEffect(() => {
     if (!isActive) player.pause();
   }, [isActive, player]);
 
+  if (!file.exists || !shouldLoad) {
+    return (
+      <View style={styles.videoWrap}>
+        <View style={styles.center}>
+          <Text style={styles.hintText}>{file.exists ? 'Swipe' : 'File missing'}</Text>
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={styles.videoWrap}>
-      {uri ? (
-        <VideoView player={player} contentFit="contain" nativeControls style={styles.video} />
-      ) : (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.accent} />
-          <Text style={styles.hintText}>Decrypting video…</Text>
-        </View>
-      )}
+      <VideoView player={player} contentFit="contain" nativeControls style={styles.video} />
     </View>
   );
 }

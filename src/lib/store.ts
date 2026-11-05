@@ -1,6 +1,17 @@
 import { create } from 'zustand';
 import { getSetting, setSetting } from './db';
 import type { GridStyle, SortDir, SortField, ViewMode } from './types';
+import { buildStories, type Story } from './stories';
+
+export const STORY_THRESHOLDS: [number, string][] = [
+  [0.65, 'Loose'],
+  [0.72, 'Balanced'],
+  [0.8, 'Tight'],
+  [0.88, 'Very tight'],
+];
+export const STORY_PACES: number[] = [0.5, 1, 2, 3, 5];
+export const STORY_FPS: number[] = [1, 15, 30, 45, 60, 75, 90, 120];
+export type StoryFit = 'contain' | 'cover' | 'fill';
 
 /**
  * UI prefs live in the encrypted DB; this store mirrors them in memory.
@@ -33,6 +44,15 @@ interface VaultStoreState {
   setColumns: (n: number) => void;
   setMonthFilter: (m: string | null) => void;
   bump: () => void;
+  /** stories */
+  storyThreshold: number;
+  storyPace: number;
+  storyFps: number;
+  storyFit: StoryFit;
+  setStoryThreshold: (t: number) => void;
+  setStoryPace: (p: number) => void;
+  setStoryFps: (f: number) => void;
+  setStoryFit: (f: StoryFit) => void;
 }
 
 export const useVaultStore = create<VaultStoreState>((set, get) => ({
@@ -68,6 +88,26 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
     set({ monthFilter: m });
     void setSetting('monthFilter', m ?? '');
   },
+  storyThreshold: 0.72,
+  storyPace: 2,
+  storyFps: 30,
+  storyFit: 'cover',
+  setStoryThreshold: (t) => {
+    set({ storyThreshold: t });
+    void setSetting('storyThreshold', String(t));
+  },
+  setStoryPace: (p) => {
+    set({ storyPace: p });
+    void setSetting('storyPace', String(p));
+  },
+  setStoryFps: (f) => {
+    set({ storyFps: f });
+    void setSetting('storyFps', String(f));
+  },
+  setStoryFit: (f) => {
+    set({ storyFit: f });
+    void setSetting('storyFit', f);
+  },
   setViewMode: (v) => {
     set({ viewMode: v });
     void setSetting('viewMode', v);
@@ -84,7 +124,7 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
 }));
 
 export async function loadPrefs(): Promise<void> {
-  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter] =
+  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter, st, sp, sf, sfit] =
     await Promise.all([
       getSetting('viewMode'),
       getSetting('sortField'),
@@ -94,6 +134,10 @@ export async function loadPrefs(): Promise<void> {
       getSetting('gridStyle'),
       getSetting('gridColumns'),
       getSetting('monthFilter'),
+      getSetting('storyThreshold'),
+      getSetting('storyPace'),
+      getSetting('storyFps'),
+      getSetting('storyFit'),
     ]);
   useVaultStore.setState({
     viewMode: viewMode === 'list' ? 'list' : 'grid',
@@ -108,6 +152,34 @@ export async function loadPrefs(): Promise<void> {
       : 'masonry',
     columns: Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, parseInt(gridColumns ?? '3', 10) || 3)),
     monthFilter: monthFilter || null,
+    storyThreshold: st ? parseFloat(st) : 0.72,
+    storyPace: sp ? parseFloat(sp) : 2,
+    storyFps: sf ? parseInt(sf, 10) : 30,
+    storyFit: (['contain', 'cover', 'fill'] as StoryFit[]).includes(sfit as StoryFit)
+      ? (sfit as StoryFit)
+      : 'cover',
     prefsLoaded: true,
   });
 }
+
+
+interface StoriesState {
+  stories: Story[];
+  building: boolean;
+  rebuild: (threshold: number) => Promise<void>;
+}
+
+export const useStoriesStore = create<StoriesState>((set) => ({
+  stories: [],
+  building: false,
+  rebuild: async (threshold: number) => {
+    if (useStoriesStore.getState().building) return;
+    set({ building: true });
+    try {
+      const stories = await buildStories(threshold);
+      set({ stories });
+    } finally {
+      set({ building: false });
+    }
+  },
+}));

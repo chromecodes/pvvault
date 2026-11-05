@@ -2,7 +2,7 @@ import { Buffer } from 'buffer';
 import jpeg from 'jpeg-js';
 import { ImageManipulator } from 'expo-image-manipulator';
 import { loadTensorflowModel, type TensorflowModel } from 'react-native-fast-tflite';
-import { ensureDecryptedMedia } from './media';
+import { mediaFileFor } from './vault';
 import {
   getDb,
   setEmbedding,
@@ -56,8 +56,9 @@ export async function computeEmbedding(item: VaultItem): Promise<Float32Array | 
   if (item.type !== 'image') return null;
   const model = await getModel();
 
-  const plainUri = await ensureDecryptedMedia(item);
-  if (!plainUri) return null;
+  const media = mediaFileFor(item);
+  if (!media.exists) return null;
+  const plainUri = media.uri;
 
   // Resize to 224x224 (slight aspect distortion is fine for similarity)
   const rendered = await ImageManipulator.manipulate(plainUri)

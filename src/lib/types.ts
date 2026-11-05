@@ -45,6 +45,17 @@ export interface ImportSummary {
   failed: number;
 }
 
+export type StoryFit = 'contain' | 'cover' | 'fill';
+
+export interface Story {
+  /** stable hash of the member id set (pins attach to this) */
+  key: string;
+  title: string;
+  /** ordered: pins first, then nearest-neighbor chain */
+  items: VaultItem[];
+  pins: string[];
+}
+
 export type SortField = 'dateAdded' | 'dateTaken' | 'name' | 'size';
 export type SortDir = 'asc' | 'desc';
 export type ViewMode = 'grid' | 'list';

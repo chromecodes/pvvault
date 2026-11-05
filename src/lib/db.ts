@@ -9,7 +9,7 @@ import type { Folder, MediaType, SortDir, SortField, VaultItem } from './types';
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 3;
+const DB_VERSION = 5;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -93,6 +93,17 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
       ALTER TABLE items ADD COLUMN folder_id TEXT;
       CREATE INDEX IF NOT EXISTS idx_items_folder ON items(folder_id);
+    `);
+  }
+  if (current < 5) {
+    // Stories: user-pinned reference frames per story (key = hash of member ids)
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS story_pins (
+        key TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        pos INTEGER NOT NULL,
+        PRIMARY KEY (key, item_id)
+      );
     `);
   }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
@@ -317,8 +328,7 @@ export async function folderItemCounts(): Promise<Map<string, number>> {
   return map;
 }
 
-/** Walks/creates a chain of folders by name under rootId; returns the final folder id. */
-export async function ensureFolderPath(segments: string[], rootId: string | null): Promise<string> {
+/** Walks/creates a chain of folders by name under rootId; returns the final folder id. */export async function ensureFolderPath(segments: string[], rootId: string | null): Promise<string> {
   const db = await getDb();
   let parent = rootId;
   for (const name of segments) {
@@ -340,4 +350,29 @@ export async function ensureFolderPath(segments: string[], rootId: string | null
     }
   }
   return parent as string;
+}
+
+// ---------- story pins ----------
+
+export async function getStoryPins(key: string): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ item_id: string }>(
+    'SELECT item_id FROM story_pins WHERE key = ? ORDER BY pos ASC',
+    [key]
+  );
+  return rows.map((r) => r.item_id);
+}
+
+export async function setStoryPins(key: string, itemIds: string[]): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM story_pins WHERE key = ?', [key]);
+    for (let i = 0; i < itemIds.length; i++) {
+      await db.runAsync('INSERT INTO story_pins (key, item_id, pos) VALUES (?, ?, ?)', [
+        key,
+        itemIds[i],
+        i,
+      ]);
+    }
+  });
 }
