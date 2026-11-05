@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
@@ -8,7 +8,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Thumb } from '@/components/Thumb';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { setStoryPins } from '@/lib/db';
-import { mediaFileFor } from '@/lib/vault';
+import { mediaFileFor, thumbFileFor } from '@/lib/vault';
 import { colors, spacing } from '@/lib/theme';
 import type { Story, VaultItem } from '@/lib/types';
 
@@ -30,15 +30,69 @@ export default function StoryScreen() {
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
 
-  // auto-advance: fps = images per second
+  // --- video-like sequencer ---
+  // Elapsed-clock on requestAnimationFrame: the displayed frame is always the
+  // correct one for the current time (no drift, no skipped accumulation).
+  // High fps uses 512px thumbnails (fast decode sustains the rate); low fps
+  // slideshows use full-resolution originals. Next frames are prefetched so
+  // cuts are instant — no transition, no blink.
   const intervalMs = Math.max(8, Math.round(1000 / fps));
+  const useThumbFrames = fps > 5;
+  const elapsedRef = useRef(0);
+  const startRef = useRef(0);
+
+  const frameUri = (i: number): string | null => {
+    if (!story) return null;
+    const item = story.items[((i % story.items.length) + story.items.length) % story.items.length];
+    if (useThumbFrames) {
+      const t = thumbFileFor(item);
+      if (t && t.exists) return t.uri;
+    }
+    const f = mediaFileFor(item);
+    return f.exists ? f.uri : null;
+  };
+
+  const seekTo = (i: number) => {
+    const n = story?.items.length ?? 0;
+    if (n === 0) return;
+    const wrapped = ((i % n) + n) % n;
+    elapsedRef.current = wrapped * intervalMs;
+    startRef.current = Date.now() - elapsedRef.current;
+    setIndex(wrapped);
+  };
+
+  useEffect(() => {
+    // story/fps changed: restart clock from zero (index self-corrects on first tick)
+    elapsedRef.current = 0;
+    startRef.current = Date.now();
+  }, [storyKey, intervalMs]);
+
   useEffect(() => {
     if (!playing || !story || story.items.length < 2) return;
-    const t = setInterval(() => {
-      setIndex((i: number) => (i + 1) % story.items.length);
-    }, intervalMs);
-    return () => clearInterval(t);
+    startRef.current = Date.now() - elapsedRef.current;
+    let raf = 0;
+    const tick = () => {
+      const total = story.items.length * intervalMs;
+      const e = (Date.now() - startRef.current) % total;
+      elapsedRef.current = e;
+      const idx = Math.min(story.items.length - 1, Math.floor(e / intervalMs));
+      // functional update: React bails out when the frame hasn't changed
+      setIndex((prev: number) => (prev === idx ? prev : idx));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   }, [playing, intervalMs, story]);
+
+  // Prefetch the next frames so hard cuts never blank
+  useEffect(() => {
+    if (!story) return;
+    for (let k = 1; k <= 3; k++) {
+      const uri = frameUri(index + k);
+      if (uri) void Image.prefetch(uri);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index, story, useThumbFrames]);
 
   const current = story?.items[Math.min(index, (story?.items.length ?? 1) - 1)];
 
@@ -106,13 +160,12 @@ export default function StoryScreen() {
 
       {/* Player — fit changes remount the image so contain/cover/fill always apply */}
       <Pressable style={styles.player} onPress={() => setPlaying((p) => !p)}>
-        {current && (
+        {current && frameUri(index) && (
           <Image
-            key={`${current.id}-${fit}`}
-            source={mediaFileFor(current)}
+            key={fit}
+            source={frameUri(index)!}
             style={{ width: '100%', height: '100%' }}
             contentFit={fit}
-            transition={Math.min(240, Math.max(60, Math.round(intervalMs / 3)))}
             cachePolicy="memory"
             recyclingKey={current.id}
           />
@@ -124,7 +177,7 @@ export default function StoryScreen() {
         )}
         {/* Scrubber at the bottom */}
         <View style={styles.scrubberWrap}>
-          <Scrubber count={story.items.length} index={index} onPick={setIndex} />
+          <Scrubber count={story.items.length} index={index} onPick={seekTo} />
           <Text style={styles.scrubberLabel}>
             {index + 1} / {story.items.length}
           </Text>
@@ -133,19 +186,13 @@ export default function StoryScreen() {
 
       {/* Controls */}
       <View style={styles.controls}>
-        <Pressable
-          style={styles.ctlBtn}
-          onPress={() => setIndex((i: number) => (i - 1 + story.items.length) % story.items.length)}
-        >
+        <Pressable style={styles.ctlBtn} onPress={() => seekTo(index - 1)}>
           <Ionicons name="play-skip-back" size={20} color={colors.text} />
         </Pressable>
         <Pressable style={styles.ctlBtnBig} onPress={() => setPlaying((p) => !p)}>
           <Ionicons name={playing ? 'pause' : 'play'} size={24} color={colors.accent} />
         </Pressable>
-        <Pressable
-          style={styles.ctlBtn}
-          onPress={() => setIndex((i: number) => (i + 1) % story.items.length)}
-        >
+        <Pressable style={styles.ctlBtn} onPress={() => seekTo(index + 1)}>
           <Ionicons name="play-skip-forward" size={20} color={colors.text} />
         </Pressable>
         <View style={styles.ctlSpacer} />
@@ -163,7 +210,7 @@ export default function StoryScreen() {
 
       {/* Ordered strip */}
       <View style={styles.stripWrap}>
-        <StoryStrip story={story} index={index} onPick={setIndex} />
+        <StoryStrip story={story} index={index} onPick={seekTo} />
       </View>
     </View>
   );
