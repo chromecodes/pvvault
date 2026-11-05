@@ -1,6 +1,6 @@
 import * as SQLite from 'expo-sqlite';
-import { getMasterKey } from './crypto';
-import type { MediaType, SortDir, SortField, VaultItem } from './types';
+import { getMasterKey, randomId } from './crypto';
+import type { Folder, MediaType, SortDir, SortField, VaultItem } from './types';
 
 /**
  * Encrypted metadata database.
@@ -9,7 +9,7 @@ import type { MediaType, SortDir, SortField, VaultItem } from './types';
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -81,6 +81,20 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
     // k-NN similarity engine: 1280-d L2-normalized float32 vectors
     await db.execAsync(`ALTER TABLE items ADD COLUMN embedding BLOB`);
   }
+  if (current < 3) {
+    // Folders: nested tree; items.file_id null = unfiled
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS folders (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        parent_id TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
+      ALTER TABLE items ADD COLUMN folder_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_items_folder ON items(folder_id);
+    `);
+  }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
 }
 
@@ -100,13 +114,21 @@ export function sortSql(field: SortField, dir: SortDir): string {
 // ---------- items ----------
 
 const ITEM_COLUMNS =
-  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash';
+  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id';
 
 export async function listItems(type: MediaType, field: SortField, dir: SortDir): Promise<VaultItem[]> {
   const db = await getDb();
   return db.getAllAsync<VaultItem>(
     `SELECT ${ITEM_COLUMNS} FROM items WHERE type = ? ORDER BY ${sortSql(field, dir)}`,
     [type]
+  );
+}
+
+export async function listItemsInFolder(folderId: string, field: SortField, dir: SortDir): Promise<VaultItem[]> {
+  const db = await getDb();
+  return db.getAllAsync<VaultItem>(
+    `SELECT ${ITEM_COLUMNS} FROM items WHERE folder_id = ? ORDER BY ${sortSql(field, dir)}`,
+    [folderId]
   );
 }
 
@@ -123,7 +145,7 @@ export async function findByHash(hash: string): Promise<VaultItem | null> {
 export async function insertItem(item: VaultItem): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    `INSERT INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       item.id,
       item.type,
@@ -139,6 +161,7 @@ export async function insertItem(item: VaultItem): Promise<void> {
       item.date_taken,
       item.date_added,
       item.content_hash,
+      item.folder_id,
     ]
   );
 }
@@ -231,4 +254,90 @@ export async function hasEmbedding(id: string): Promise<boolean> {
     [id]
   );
   return (row?.n ?? 0) > 0;
+}
+
+// ---------- folders ----------
+
+export async function listFolders(parentId: string | null): Promise<Folder[]> {
+  const db = await getDb();
+  return db.getAllAsync<Folder>(
+    'SELECT id, name, parent_id, created_at FROM folders WHERE parent_id IS ? ORDER BY name COLLATE NOCASE ASC',
+    [parentId]
+  );
+}
+
+export async function getFolder(id: string): Promise<Folder | null> {
+  const db = await getDb();
+  return db.getFirstAsync<Folder>(
+    'SELECT id, name, parent_id, created_at FROM folders WHERE id = ?',
+    [id]
+  );
+}
+
+export async function createFolder(name: string, parentId: string | null): Promise<Folder> {
+  const db = await getDb();
+  const folder: Folder = { id: randomId(), name, parent_id: parentId, created_at: Date.now() };
+  await db.runAsync(
+    'INSERT INTO folders (id, name, parent_id, created_at) VALUES (?, ?, ?, ?)',
+    [folder.id, folder.name, folder.parent_id, folder.created_at]
+  );
+  return folder;
+}
+
+/**
+ * Deletes a folder. Contents are preserved: its items become unfiled and its
+ * subfolders move up to the deleted folder's parent.
+ */
+export async function deleteFolder(id: string): Promise<void> {
+  const db = await getDb();
+  const folder = await getFolder(id);
+  if (!folder) return;
+  const parent = folder.parent_id;
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('UPDATE items SET folder_id = ? WHERE folder_id = ?', [parent, id]);
+    await db.runAsync('UPDATE folders SET parent_id = ? WHERE parent_id = ?', [parent, id]);
+    await db.runAsync('DELETE FROM folders WHERE id = ?', [id]);
+  });
+}
+
+export async function moveItemsToFolder(ids: string[], folderId: string | null): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await getDb();
+  const placeholders = ids.map(() => '?').join(', ');
+  await db.runAsync(`UPDATE items SET folder_id = ? WHERE id IN (${placeholders})`, [folderId, ...ids]);
+}
+
+export async function folderItemCounts(): Promise<Map<string, number>> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ folder_id: string; n: number }>(
+    'SELECT folder_id, COUNT(*) AS n FROM items WHERE folder_id IS NOT NULL GROUP BY folder_id'
+  );
+  const map = new Map<string, number>();
+  for (const r of rows) map.set(r.folder_id, r.n);
+  return map;
+}
+
+/** Walks/creates a chain of folders by name under rootId; returns the final folder id. */
+export async function ensureFolderPath(segments: string[], rootId: string | null): Promise<string> {
+  const db = await getDb();
+  let parent = rootId;
+  for (const name of segments) {
+    const existing = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM folders WHERE name = ? AND parent_id IS ?',
+      [name, parent]
+    );
+    if (existing) {
+      parent = existing.id;
+    } else {
+      const id = randomId();
+      await db.runAsync('INSERT INTO folders (id, name, parent_id, created_at) VALUES (?, ?, ?, ?)', [
+        id,
+        name,
+        parent,
+        Date.now(),
+      ]);
+      parent = id;
+    }
+  }
+  return parent as string;
 }

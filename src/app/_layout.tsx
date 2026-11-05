@@ -1,9 +1,8 @@
 import '@/lib/polyfills';
-import 'react-native-gesture-handler';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
-import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';

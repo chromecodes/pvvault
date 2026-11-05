@@ -21,6 +21,28 @@ export interface VaultItem {
   /** ms epoch */
   date_added: number;
   content_hash: string;
+  /** Folder the item lives in; null = unfiled (visible in Images/Videos tabs) */
+  folder_id: string | null;
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  created_at: number;
+}
+
+export interface ImportProgress {
+  done: number;
+  total: number;
+  current: string;
+  phase?: 'extract' | 'encrypt';
+}
+
+export interface ImportSummary {
+  imported: number;
+  skipped: number;
+  failed: number;
 }
 
 export type SortField = 'dateAdded' | 'dateTaken' | 'name' | 'size';

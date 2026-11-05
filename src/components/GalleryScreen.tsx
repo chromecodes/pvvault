@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Modal,
   Pressable,
@@ -15,10 +14,12 @@ import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from './Thumb';
 import { ViewerModal } from './ViewerModal';
+import { FolderPickerModal } from './FolderPickerModal';
+import { ImportProgressOverlay } from './ImportProgressOverlay';
 import { useVaultItems } from '@/hooks/useVaultItems';
 import { useVaultStore } from '@/lib/store';
 import { importAssets, deleteItemFiles, type ImportProgress } from '@/lib/vault';
-import { deleteItemRows, hasEmbedding } from '@/lib/db';
+import { deleteItemRows, hasEmbedding, moveItemsToFolder } from '@/lib/db';
 import { computeAndStoreEmbedding, rankBySimilarityTo, type SimilarityResult } from '@/lib/embeddings';
 import { formatBytes, formatDate } from '@/lib/format';
 import { colors, spacing } from '@/lib/theme';
@@ -51,6 +52,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
+  const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
   const { width } = useWindowDimensions();
 
@@ -126,7 +128,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       if (res.canceled || res.assets.length === 0) return;
       setImporting(true);
       setProgress({ done: 0, total: res.assets.length, current: '' });
-      const summary = await importAssets(res.assets, setProgress);
+      const summary = await importAssets(res.assets, null, setProgress);
       bump();
       const parts = [`${summary.imported} added`];
       if (summary.skipped > 0) parts.push(`${summary.skipped} duplicate${summary.skipped > 1 ? 's' : ''} skipped`);
@@ -169,6 +171,16 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const exitSelect = () => {
     setSelectMode(false);
     setSelected(new Set());
+  };
+
+  const onMoveToFolder = (folderId: string | null) => {
+    if (selected.size === 0) return;
+    void (async () => {
+      await moveItemsToFolder([...selected], folderId);
+      bump();
+      setSelectMode(false);
+      setSelected(new Set());
+    })();
   };
 
   const openViewer = (item: VaultItem) => {
@@ -260,6 +272,9 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
               <Ionicons name="close" size={24} color={colors.text} />
             </Pressable>
             <Text style={styles.headerTitle}>{selected.size} selected</Text>
+            <Pressable hitSlop={12} onPress={() => setShowFolderPicker(true)} style={styles.headerBtn}>
+              <Ionicons name="folder-open-outline" size={22} color={colors.text} />
+            </Pressable>
             <Pressable hitSlop={12} onPress={confirmDelete} style={styles.headerBtn}>
               <Ionicons name="trash-outline" size={22} color={colors.danger} />
             </Pressable>
@@ -367,24 +382,13 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </Pressable>
       </Modal>
 
+      {/* Folder picker (move) */}
+      {showFolderPicker && (
+        <FolderPickerModal currentFolderId={null} onClose={() => setShowFolderPicker(false)} onPick={onMoveToFolder} />
+      )}
+
       {/* Import progress overlay */}
-      <Modal visible={importing} transparent animationType="fade" onRequestClose={() => {}}>
-        <View style={styles.overlay}>
-          <View style={styles.progressCard}>
-            <ActivityIndicator color={colors.accent} size="large" />
-            <Text style={styles.progressTitle}>Encrypting…</Text>
-            <Text style={styles.progressText}>
-              {progress ? `${progress.done} / ${progress.total}` : ''}
-            </Text>
-            {progress?.current ? (
-              <Text numberOfLines={1} style={styles.progressFile}>
-                {progress.current}
-              </Text>
-            ) : null}
-            <Text style={styles.progressNote}>AES-256-GCM · on-device</Text>
-          </View>
-        </View>
-      </Modal>
+      <ImportProgressOverlay visible={importing} progress={progress} />
 
       {/* Viewer */}
       {viewerIndex !== null && displayItems.length > 0 && (

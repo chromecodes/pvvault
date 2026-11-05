@@ -2,6 +2,7 @@ import { File, Directory, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
+import { unzipSync } from 'fflate';
 import {
   encryptBytes,
   encryptFileTo,
@@ -9,9 +10,11 @@ import {
   randomId,
   sha256File,
 } from './crypto';
-import { findByHash, insertItem } from './db';
+import { ensureFolderPath, findByHash, insertItem } from './db';
 import { cacheSizeBytes, ensureCacheDirs, wipeCache } from './cache';
-import type { MediaType, VaultItem } from './types';
+import type { ImportProgress, ImportSummary, MediaType, VaultItem } from './types';
+
+export type { ImportProgress, ImportSummary };
 
 /**
  * Vault storage & import pipeline.
@@ -33,30 +36,33 @@ export function ensureVaultDirs(): void {
   }
 }
 
-export interface ImportProgress {
-  done: number;
-  total: number;
-  current: string;
+/** A single file to import; folderId = destination folder (null = unfiled). */
+export interface ImportFile {
+  uri: string;
+  name: string;
+  mediaType: MediaType;
+  mimeType?: string | null;
+  folderId: string | null;
 }
 
-export interface ImportSummary {
-  imported: number;
-  skipped: number;
-  failed: number;
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'm4v']);
+
+export function mediaTypeForName(name: string): MediaType | null {
+ const dot = name.lastIndexOf('.');
+  if (dot < 0) return null;
+  const ext = name.slice(dot + 1).toLowerCase();
+  if (IMAGE_EXTS.has(ext)) return 'image';
+  if (VIDEO_EXTS.has(ext)) return 'video';
+  return null;
 }
 
-function extFromAsset(asset: ImagePicker.ImagePickerAsset): string {
-  const fromName = asset.fileName?.includes('.') ? asset.fileName.split('.').pop() : null;
-  if (fromName && fromName.length <= 5) return fromName.toLowerCase();
-  const mime = asset.mimeType ?? '';
-  if (mime === 'image/jpeg') return 'jpg';
-  if (mime === 'image/png') return 'png';
-  if (mime === 'image/webp') return 'webp';
-  if (mime === 'image/gif') return 'gif';
-  if (mime === 'video/mp4') return 'mp4';
-  if (mime === 'video/webm') return 'webm';
-  if (mime.startsWith('video/')) return mime.slice(6).replace(/[^a-z0-9]/g, '') || 'mp4';
-  return asset.type === 'video' ? 'mp4' : 'jpg';
+const MAX_ZIP_BYTES = 150 * 1024 * 1024; // MVP guard: whole-archive lives in memory
+
+function extFromName(name: string, fallback: string): string {
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+  return ext && ext.length <= 5 ? ext : fallback;
 }
 
 async function makeImageThumbBytes(uri: string): Promise<Uint8Array | null> {
@@ -80,8 +86,8 @@ async function makeVideoThumbBytes(uri: string, durationMs: number | null): Prom
   }
 }
 
-export async function importAssets(
-  assets: ImagePicker.ImagePickerAsset[],
+export async function importFiles(
+  files: ImportFile[],
   onProgress?: (p: ImportProgress) => void
 ): Promise<ImportSummary> {
   const key = await getMasterKey();
@@ -89,23 +95,16 @@ export async function importAssets(
   ensureCacheDirs();
 
   const summary: ImportSummary = { imported: 0, skipped: 0, failed: 0 };
-  const total = assets.length;
+  const total = files.length;
 
   for (let i = 0; i < total; i++) {
-    const asset = assets[i];
-    const label = asset.fileName ?? 'media';
-    onProgress?.({ done: i, total, current: label });
-
-    const mediaType: MediaType | null =
-      asset.type === 'video' ? 'video' : asset.type === 'image' ? 'image' : null;
-    if (!mediaType) {
-      summary.skipped++;
-      continue;
-    }
+    const file = files[i];
+    const label = file.name;
+    onProgress?.({ done: i, total, current: label, phase: 'encrypt' });
 
     try {
       // Dedup by plaintext content hash
-      const hash = await sha256File(asset.uri);
+      const hash = await sha256File(file.uri);
       const existing = await findByHash(hash);
       if (existing) {
         summary.skipped++;
@@ -113,15 +112,15 @@ export async function importAssets(
       }
 
       const id = randomId();
-      const ext = extFromAsset(asset);
+      const ext = extFromName(file.name, file.mediaType === 'video' ? 'mp4' : 'jpg');
       const encFile = new File(vaultFilesDir, `${id}.${ext}`);
-      await encryptFileTo(asset.uri, encFile, key);
+      await encryptFileTo(file.uri, encFile, key);
 
       // Thumbnail (encrypted too)
       const thumbBytes =
-        mediaType === 'image'
-          ? await makeImageThumbBytes(asset.uri)
-          : await makeVideoThumbBytes(asset.uri, asset.duration ?? null);
+        file.mediaType === 'image'
+          ? await makeImageThumbBytes(file.uri)
+          : await makeVideoThumbBytes(file.uri, null);
       let thumbPath: string | null = null;
       if (thumbBytes && thumbBytes.length > 0) {
         const thumbFile = new File(vaultThumbsDir, `${id}.th.enc`);
@@ -131,24 +130,25 @@ export async function importAssets(
 
       const item: VaultItem = {
         id,
-        type: mediaType,
-        name: asset.fileName ?? `${mediaType}-${id.slice(0, 8)}.${ext}`,
+        type: file.mediaType,
+        name: file.name,
         file_path: `${id}.${ext}`,
         thumb_path: thumbPath,
-        mime: asset.mimeType ?? null,
+        mime: file.mimeType ?? null,
         ext,
-        size: asset.fileSize ?? new File(asset.uri).size,
-        width: asset.width || null,
-        height: asset.height || null,
-        duration_ms: asset.duration ?? null,
+        size: new File(file.uri).size,
+        width: null,
+        height: null,
+        duration_ms: null,
         date_taken: null, // EXIF parsing lands with the similarity update
         date_added: Date.now(),
         content_hash: hash,
+        folder_id: file.folderId,
       };
       await insertItem(item);
 
       // k-NN engine: embed images immediately so they're similarity-searchable
-      if (mediaType === 'image') {
+      if (file.mediaType === 'image') {
         const { computeAndStoreEmbedding } = await import('./embeddings');
         await computeAndStoreEmbedding(item);
       }
@@ -159,7 +159,116 @@ export async function importAssets(
     }
   }
 
-  onProgress?.({ done: total, total, current: '' });
+  onProgress?.({ done: total, total, current: '', phase: 'encrypt' });
+  return summary;
+}
+
+/** Imports assets picked via the system photo picker. */
+export async function importAssets(
+  assets: ImagePicker.ImagePickerAsset[],
+  folderId: string | null,
+  onProgress?: (p: ImportProgress) => void
+): Promise<ImportSummary> {
+  const files: ImportFile[] = [];
+  for (const asset of assets) {
+    const mediaType: MediaType | null =
+      asset.type === 'video' ? 'video' : asset.type === 'image' ? 'image' : null;
+    if (!mediaType) continue;
+    files.push({
+      uri: asset.uri,
+      name: asset.fileName ?? `${mediaType}-${Date.now()}`,
+      mediaType,
+      mimeType: asset.mimeType,
+      folderId,
+    });
+  }
+  return importFiles(files, onProgress);
+}
+
+const ZIP_IGNORE = /(^|\/)(__MACOSX|\.)/i;
+
+/**
+ * Imports a .zip archive: extracts in-memory (fflate), preserves the archive's
+ * internal folder structure, and encrypts every media file into the vault.
+ */
+export async function importZip(
+  zipUri: string,
+  folderId: string | null,
+  onProgress?: (p: ImportProgress) => void
+): Promise<ImportSummary> {
+  const zipFile = new File(zipUri);
+  if (zipFile.size > MAX_ZIP_BYTES) {
+    throw new Error(
+      `Archive too large (${Math.round(zipFile.size / 1024 / 1024)} MB). Max is 150 MB for now.`
+    );
+  }
+
+  onProgress?.({ done: 0, total: 1, current: 'Reading archive…', phase: 'extract' });
+  const bytes = await zipFile.bytes();
+  const entries = unzipSync(bytes);
+
+  const mediaEntries = Object.entries(entries).filter(([path, data]) => {
+    if (!path || path.endsWith('/')) return false;
+    if (ZIP_IGNORE.test(path)) return false;
+    if (!data || data.length === 0) return false;
+    return mediaTypeForName(path) !== null;
+  });
+
+  const total = mediaEntries.length;
+  if (total === 0) {
+    return { imported: 0, skipped: 0, failed: 0 };
+  }
+
+  // Map archive directories to vault folders (created on demand)
+  const dirFolderIds = new Map<string, string | null>();
+  const folderForPath = async (segments: string[]): Promise<string | null> => {
+    let parent = folderId;
+    let acc = '';
+    for (const seg of segments) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      if (!dirFolderIds.has(acc)) {
+        dirFolderIds.set(acc, await ensureFolderPath([seg], parent));
+      }
+      parent = dirFolderIds.get(acc)!;
+    }
+    return parent;
+  };
+
+  const summary: ImportSummary = { imported: 0, skipped: 0, failed: 0 };
+  const zipDir = new Directory(Paths.cache, 'zip-import');
+  if (zipDir.exists) zipDir.delete();
+  zipDir.create();
+
+  for (let i = 0; i < total; i++) {
+    const [path, data] = mediaEntries[i];
+    onProgress?.({ done: i, total, current: path, phase: 'extract' });
+
+    const segments = path.split('/').filter(Boolean);
+    const name = segments.pop()!;
+    const mediaType = mediaTypeForName(name)!;
+
+    // Stage to a temp file so the standard pipeline (hash/thumb/encrypt) can read it
+    const temp = new File(zipDir, `${randomId()}_${name}`);
+    await temp.write(data);
+    try {
+      const targetFolder = await folderForPath(segments);
+      const res = await importFiles(
+        [{ uri: temp.uri, name, mediaType, mimeType: null, folderId: targetFolder }],
+        (p) => onProgress?.({ ...p, done: i, total, current: path, phase: p.phase ?? 'encrypt' })
+      );
+      summary.imported += res.imported;
+      summary.skipped += res.skipped;
+      summary.failed += res.failed;
+    } catch (e) {
+      console.warn('Zip entry failed', path, e);
+      summary.failed++;
+    } finally {
+      if (temp.exists) temp.delete();
+    }
+  }
+
+  if (zipDir.exists) zipDir.delete();
+  onProgress?.({ done: total, total, current: '', phase: 'encrypt' });
   return summary;
 }
 
