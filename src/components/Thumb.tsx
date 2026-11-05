@@ -74,7 +74,14 @@ export function Thumb({ item, style, radius = 10, showDuration = true }: ThumbPr
       ]}
     >
       {uri ? (
-        <Image source={{ uri }} style={StyleSheet.absoluteFill} contentFit="cover" transition={120} />
+        <Image
+          source={{ uri }}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          transition={120}
+          cachePolicy="memory"
+          allowDownscaling
+        />
       ) : (
         <View style={[StyleSheet.absoluteFill, styles.placeholder]}>
           <Ionicons

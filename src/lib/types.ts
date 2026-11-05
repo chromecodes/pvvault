@@ -48,3 +48,5 @@ export interface ImportSummary {
 export type SortField = 'dateAdded' | 'dateTaken' | 'name' | 'size';
 export type SortDir = 'asc' | 'desc';
 export type ViewMode = 'grid' | 'list';
+/** Cell shape for grid browsing; masonry = mixed-ratio packed grid */
+export type GridStyle = 'masonry' | 'square' | 'portrait' | 'landscape';

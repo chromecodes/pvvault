@@ -1,11 +1,14 @@
 import { create } from 'zustand';
 import { getSetting, setSetting } from './db';
-import type { SortDir, SortField, ViewMode } from './types';
+import type { GridStyle, SortDir, SortField, ViewMode } from './types';
 
 /**
  * UI prefs live in the encrypted DB; this store mirrors them in memory.
  * `dataVersion` bumps whenever vault contents change, telling galleries to reload.
  */
+
+export const MIN_COLUMNS = 2;
+export const MAX_COLUMNS = 6;
 
 interface VaultStoreState {
   viewMode: ViewMode;
@@ -16,11 +19,19 @@ interface VaultStoreState {
   /** k-NN similarity: id of the source-point item, null = off */
   simSourceId: string | null;
   simSourceName: string | null;
+  /** gallery grid */
+  gridStyle: GridStyle;
+  columns: number;
+  /** highlight-month filter ('YYYY-MM') or null */
+  monthFilter: string | null;
   setSimSource: (id: string, name: string) => void;
   clearSimSource: () => void;
   setViewMode: (v: ViewMode) => void;
   setSortField: (f: SortField) => void;
   setSortDir: (d: SortDir) => void;
+  setGridStyle: (g: GridStyle) => void;
+  setColumns: (n: number) => void;
+  setMonthFilter: (m: string | null) => void;
   bump: () => void;
 }
 
@@ -41,6 +52,22 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
     set({ simSourceId: null, simSourceName: null });
     void setSetting('simSourceId', '');
   },
+  gridStyle: 'masonry',
+  columns: 3,
+  monthFilter: null,
+  setGridStyle: (g) => {
+    set({ gridStyle: g });
+    void setSetting('gridStyle', g);
+  },
+  setColumns: (n) => {
+    const clamped = Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, Math.round(n)));
+    set({ columns: clamped });
+    void setSetting('gridColumns', String(clamped));
+  },
+  setMonthFilter: (m) => {
+    set({ monthFilter: m });
+    void setSetting('monthFilter', m ?? '');
+  },
   setViewMode: (v) => {
     set({ viewMode: v });
     void setSetting('viewMode', v);
@@ -57,13 +84,17 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
 }));
 
 export async function loadPrefs(): Promise<void> {
-  const [viewMode, sortField, sortDir, simSourceId, simSourceName] = await Promise.all([
-    getSetting('viewMode'),
-    getSetting('sortField'),
-    getSetting('sortDir'),
-    getSetting('simSourceId'),
-    getSetting('simSourceName'),
-  ]);
+  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter] =
+    await Promise.all([
+      getSetting('viewMode'),
+      getSetting('sortField'),
+      getSetting('sortDir'),
+      getSetting('simSourceId'),
+      getSetting('simSourceName'),
+      getSetting('gridStyle'),
+      getSetting('gridColumns'),
+      getSetting('monthFilter'),
+    ]);
   useVaultStore.setState({
     viewMode: viewMode === 'list' ? 'list' : 'grid',
     sortField: (['dateAdded', 'dateTaken', 'name', 'size'] as SortField[]).includes(sortField as SortField)
@@ -72,6 +103,11 @@ export async function loadPrefs(): Promise<void> {
     sortDir: sortDir === 'asc' ? 'asc' : 'desc',
     simSourceId: simSourceId || null,
     simSourceName: simSourceName || null,
+    gridStyle: (['masonry', 'square', 'portrait', 'landscape'] as GridStyle[]).includes(gridStyle as GridStyle)
+      ? (gridStyle as GridStyle)
+      : 'masonry',
+    columns: Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, parseInt(gridColumns ?? '3', 10) || 3)),
+    monthFilter: monthFilter || null,
     prefsLoaded: true,
   });
 }

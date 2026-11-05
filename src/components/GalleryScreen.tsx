@@ -11,19 +11,20 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { FlashList } from '@shopify/flash-list';
+import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from './Thumb';
 import { ViewerModal } from './ViewerModal';
 import { FolderPickerModal } from './FolderPickerModal';
 import { ImportProgressOverlay } from './ImportProgressOverlay';
 import { useVaultItems } from '@/hooks/useVaultItems';
-import { useVaultStore } from '@/lib/store';
+import { useVaultStore, MAX_COLUMNS, MIN_COLUMNS } from '@/lib/store';
 import { importAssets, deleteItemFiles, type ImportProgress } from '@/lib/vault';
 import { deleteItemRows, hasEmbedding, moveItemsToFolder } from '@/lib/db';
 import { computeAndStoreEmbedding, rankBySimilarityTo, type SimilarityResult } from '@/lib/embeddings';
 import { formatBytes, formatDate } from '@/lib/format';
 import { colors, spacing } from '@/lib/theme';
-import type { MediaType, SortField, VaultItem, ViewMode } from '@/lib/types';
+import type { GridStyle, MediaType, SortField, VaultItem, ViewMode } from '@/lib/types';
 
 const SORT_OPTIONS: [SortField, string][] = [
   ['dateAdded', 'Date added'],
@@ -32,14 +33,51 @@ const SORT_OPTIONS: [SortField, string][] = [
   ['size', 'Size'],
 ];
 
+const GRID_STYLES: [GridStyle, string][] = [
+  ['masonry', 'Free'],
+  ['square', 'Square'],
+  ['portrait', 'Portrait'],
+  ['landscape', 'Landscape'],
+];
+
+/** width/height of fixed-shape cells */
+const STYLE_ASPECT: Record<Exclude<GridStyle, 'masonry'>, number> = {
+  square: 1,
+  portrait: 3 / 4,
+  landscape: 4 / 3,
+};
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function monthKeyOf(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthLabelOf(key: string): string {
+  const [y, m] = key.split('-').map(Number);
+  return `${MONTHS[m - 1] ?? '?'} ${y}`;
+}
+
+function ratioOf(item: VaultItem): number {
+  if (item.width && item.height) return item.width / item.height;
+  return item.type === 'video' ? 16 / 9 : 1;
+}
+
 export function GalleryScreen({ type, title }: { type: MediaType; title: string }) {
   const items = useVaultItems(type);
   const viewMode = useVaultStore((s) => s.viewMode);
   const sortField = useVaultStore((s) => s.sortField);
   const sortDir = useVaultStore((s) => s.sortDir);
+  const gridStyle = useVaultStore((s) => s.gridStyle);
+  const columns = useVaultStore((s) => s.columns);
+  const monthFilter = useVaultStore((s) => s.monthFilter);
   const setViewMode = useVaultStore((s) => s.setViewMode);
   const setSortField = useVaultStore((s) => s.setSortField);
   const setSortDir = useVaultStore((s) => s.setSortDir);
+  const setGridStyle = useVaultStore((s) => s.setGridStyle);
+  const setColumns = useVaultStore((s) => s.setColumns);
+  const setMonthFilter = useVaultStore((s) => s.setMonthFilter);
   const bump = useVaultStore((s) => s.bump);
   const simSourceId = useVaultStore((s) => s.simSourceId);
   const simSourceName = useVaultStore((s) => s.simSourceName);
@@ -54,17 +92,21 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
-  const { width } = useWindowDimensions();
+  const { width: winWidth } = useWindowDimensions();
 
-  const columns = useMemo(() => {
-    return Math.max(2, Math.min(6, Math.floor(width / 130)));
-  }, [width]);
+  const isGrid = viewMode === 'grid';
+
+  // Month filter first, then similarity ordering
+  const baseItems = useMemo(
+    () => (monthFilter ? items.filter((i) => monthKeyOf(i.date_added) === monthFilter) : items),
+    [items, monthFilter]
+  );
 
   // k-NN similarity ranking (recomputed when source or vault data changes).
   // sim is tagged with its source id so stale results are ignored during swaps.
   useEffect(() => {
     if (!simSourceId) return;
-    const source = items.find((i) => i.id === simSourceId);
+    const source = baseItems.find((i) => i.id === simSourceId);
     if (!source) return;
     let alive = true;
     rankBySimilarityTo(source)
@@ -75,20 +117,36 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     return () => {
       alive = false;
     };
-  }, [simSourceId, items]);
+  }, [simSourceId, baseItems]);
 
   const simActive = !!(sim && sim.sourceId === simSourceId && simSourceId);
 
   const displayItems = useMemo(() => {
-    if (!simActive || !sim) return items;
+    if (!simActive || !sim) return baseItems;
     const orderMap = new Map(sim.result.rankedIds.map((id, i) => [id, i]));
-    const source = items.filter((i) => i.id === simSourceId);
-    const ranked = items
+    const source = baseItems.filter((i) => i.id === simSourceId);
+    const ranked = baseItems
       .filter((i) => orderMap.has(i.id))
       .sort((a, b) => orderMap.get(a.id)! - orderMap.get(b.id)!);
-    const rest = items.filter((i) => !orderMap.has(i.id) && i.id !== simSourceId);
+    const rest = baseItems.filter((i) => !orderMap.has(i.id) && i.id !== simSourceId);
     return [...source, ...ranked, ...rest];
-  }, [items, sim, simSourceId, simActive]);
+  }, [baseItems, sim, simSourceId, simActive]);
+
+  // Instagram-highlights-style month groups (covers = newest item of the month)
+  const monthGroups = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; cover: VaultItem; count: number }>();
+    for (const item of items) {
+      const key = monthKeyOf(item.date_added);
+      const existing = map.get(key);
+      if (existing) {
+        existing.count++;
+        if (item.date_added > existing.cover.date_added) existing.cover = item;
+      } else {
+        map.set(key, { key, label: monthLabelOf(key), cover: item, count: 1 });
+      }
+    }
+    return [...map.values()].sort((a, b) => (a.key < b.key ? 1 : -1));
+  }, [items]);
 
   const simPercent = (id: string): number | null => {
     if (!simActive || !sim) return null;
@@ -107,15 +165,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     }
     setSimSource(item.id, item.name);
     setViewerIndex(null);
-  };
-
-  const toggleSelected = (id: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
   };
 
   const onImport = async () => {
@@ -183,14 +232,12 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     })();
   };
 
-  const openViewer = (item: VaultItem) => {
-    const idx = items.findIndex((i) => i.id === item.id);
-    if (idx >= 0) setViewerIndex(idx);
-  };
-
   const onItemPress = (item: VaultItem) => {
     if (selectMode) toggleSelected(item.id);
-    else openViewer(item);
+    else {
+      const idx = displayItems.findIndex((i) => i.id === item.id);
+      if (idx >= 0) setViewerIndex(idx);
+    }
   };
 
   const onItemLongPress = (item: VaultItem) => {
@@ -202,38 +249,93 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     }
   };
 
-  const renderItem = ({ item }: { item: VaultItem }) => {
+  const toggleSelected = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // Pinch to resize grid density (zoom in => fewer, larger cells)
+  const pinch = Gesture.Pinch().onEnd((e) => {
+    if (!isGrid) return;
+    if (e.scale > 1.15) setColumns(columns - 1);
+    else if (e.scale < 0.87) setColumns(columns + 1);
+  });
+
+  const tileWidth = Math.max(40, (winWidth - 16) / columns - 4);
+  const clampRatio = (r: number) => Math.max(0.45, Math.min(2.4, r));
+
+  const renderGridCell = ({ item }: { item: VaultItem }) => {
     const percent = simPercent(item.id);
-    if (viewMode === 'grid') {
-      return (
-        <Pressable
-          onPress={() => onItemPress(item)}
-          onLongPress={() => onItemLongPress(item)}
-          style={styles.cell}
-        >
-          <Thumb
-            item={item}
-            style={[styles.cellThumb, selected.has(item.id) && styles.cellThumbSelected]}
-            showDuration={false}
-          />
-          {item.type === 'video' && (
-            <View style={styles.playBadge}>
-              <Ionicons name="play" size={14} color="#fff" />
-            </View>
-          )}
-          {percent !== null && !selectMode && (
-            <View style={styles.simBadge}>
-              <Text style={styles.simBadgeText}>{percent}%</Text>
-            </View>
-          )}
-          {selectMode && (
-            <View style={[styles.checkWrap, selected.has(item.id) && styles.checkWrapOn]}>
-              {selected.has(item.id) && <Ionicons name="checkmark" size={14} color="#fff" />}
-            </View>
-          )}
-        </Pressable>
-      );
-    }
+    const aspect = STYLE_ASPECT[gridStyle as Exclude<GridStyle, 'masonry'>];
+    return (
+      <Pressable
+        onPress={() => onItemPress(item)}
+        onLongPress={() => onItemLongPress(item)}
+        style={styles.cell}
+      >
+        <Thumb
+          item={item}
+          style={[styles.cellThumb, { aspectRatio: aspect }, selected.has(item.id) && styles.cellThumbSelected]}
+          showDuration={false}
+        />
+        {item.type === 'video' && (
+          <View style={styles.playBadge}>
+            <Ionicons name="play" size={14} color="#fff" />
+          </View>
+        )}
+        {percent !== null && !selectMode && (
+          <View style={styles.simBadge}>
+            <Text style={styles.simBadgeText}>{percent}%</Text>
+          </View>
+        )}
+        {selectMode && (
+          <View style={[styles.checkWrap, selected.has(item.id) && styles.checkWrapOn]}>
+            {selected.has(item.id) && <Ionicons name="checkmark" size={14} color="#fff" />}
+          </View>
+        )}
+      </Pressable>
+    );
+  };
+
+  const renderMasonryCell = ({ item }: { item: VaultItem }) => {
+    const percent = simPercent(item.id);
+    const height = Math.round(tileWidth / clampRatio(ratioOf(item)));
+    return (
+      <Pressable
+        onPress={() => onItemPress(item)}
+        onLongPress={() => onItemLongPress(item)}
+        style={styles.cell}
+      >
+        <Thumb
+          item={item}
+          style={[styles.cellThumb, { height }, selected.has(item.id) && styles.cellThumbSelected]}
+          showDuration={false}
+        />
+        {item.type === 'video' && (
+          <View style={styles.playBadge}>
+            <Ionicons name="play" size={14} color="#fff" />
+          </View>
+        )}
+        {percent !== null && !selectMode && (
+          <View style={styles.simBadge}>
+            <Text style={styles.simBadgeText}>{percent}%</Text>
+          </View>
+        )}
+        {selectMode && (
+          <View style={[styles.checkWrap, selected.has(item.id) && styles.checkWrapOn]}>
+            {selected.has(item.id) && <Ionicons name="checkmark" size={14} color="#fff" />}
+          </View>
+        )}
+      </Pressable>
+    );
+  };
+
+  const renderRow = ({ item }: { item: VaultItem }) => {
+    const percent = simPercent(item.id);
     return (
       <Pressable
         onPress={() => onItemPress(item)}
@@ -262,6 +364,36 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     );
   };
 
+  const renderItem = ({ item }: { item: VaultItem }) =>
+    viewMode === 'list' ? renderRow({ item }) : gridStyle === 'masonry' ? renderMasonryCell({ item }) : renderGridCell({ item });
+
+  const highlights = !selectMode && monthGroups.length > 1 ? (
+    <View style={styles.highlights}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.highlightsRow}>
+        {monthGroups.map((g) => {
+          const active = monthFilter === g.key;
+          return (
+            <Pressable
+              key={g.key}
+              style={styles.highlightItem}
+              onPress={() => setMonthFilter(active ? null : g.key)}
+            >
+              <Thumb
+                item={g.cover}
+                radius={36}
+                style={[styles.highlightCircle, active && styles.highlightCircleActive]}
+                showDuration={false}
+              />
+              <Text numberOfLines={1} style={[styles.highlightLabel, active && styles.highlightLabelActive]}>
+                {g.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
+  ) : null;
+
   return (
     <View style={styles.screen}>
       {/* Header */}
@@ -284,7 +416,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             <View style={styles.headerTitleWrap}>
               <Text style={styles.headerTitle}>{title}</Text>
               <Text style={styles.headerCount}>
-                {items.length} item{items.length === 1 ? '' : 's'} · encrypted
+                {baseItems.length} item{baseItems.length === 1 ? '' : 's'} · encrypted
               </Text>
             </View>
             <Pressable hitSlop={10} onPress={() => setSortMenuOpen(true)} style={styles.headerBtn}>
@@ -308,7 +440,14 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         )}
       </SafeAreaView>
 
-      {/* Content */}
+      {/* Active filters */}
+      {monthFilter ? (
+        <Pressable style={styles.filterChip} onPress={() => setMonthFilter(null)}>
+          <Ionicons name="calendar" size={13} color={colors.accent} />
+          <Text style={styles.filterChipText}>{monthLabelOf(monthFilter)} — tap to clear</Text>
+          <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+        </Pressable>
+      ) : null}
       {simSourceId ? (
         <Pressable style={styles.simBanner} onPress={clearSimSource}>
           <Ionicons name="sparkles" size={14} color={colors.accent} />
@@ -318,29 +457,41 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
           <Ionicons name="close-circle" size={18} color={colors.textMuted} />
         </Pressable>
       ) : null}
-      <FlashList
-        key={viewMode === 'grid' ? `grid-${columns}` : 'list'}
-        data={displayItems}
-        numColumns={viewMode === 'grid' ? columns : 1}
-        renderItem={renderItem}
-        keyExtractor={(i) => i.id}
-        contentContainerStyle={styles.listContent}
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Ionicons name="lock-closed-outline" size={44} color={colors.textMuted} />
-            <Text style={styles.emptyTitle}>Your vault is empty</Text>
-            <Text style={styles.emptyText}>
-              Everything you import is encrypted on this device and visible only here.
-            </Text>
-            <Pressable style={styles.emptyButton} onPress={() => void onImport()}>
-              <Ionicons name="add" size={18} color="#fff" />
-              <Text style={styles.emptyButtonText}>Import media</Text>
-            </Pressable>
-          </View>
-        }
-      />
 
-      {/* Sort menu */}
+      {/* Content */}
+      <GestureDetector gesture={pinch}>
+        <View style={styles.listWrap}>
+          <FlashList
+            key={`${viewMode}-${gridStyle}-${columns}`}
+            data={displayItems}
+            numColumns={viewMode === 'grid' ? columns : 1}
+            masonry={isGrid && gridStyle === 'masonry'}
+            renderItem={renderItem}
+            keyExtractor={(i) => i.id}
+            contentContainerStyle={styles.listContent}
+            ListHeaderComponent={highlights}
+            ListEmptyComponent={
+              <View style={styles.empty}>
+                <Ionicons name="lock-closed-outline" size={44} color={colors.textMuted} />
+                <Text style={styles.emptyTitle}>{monthFilter ? 'Nothing this month' : 'Your vault is empty'}</Text>
+                <Text style={styles.emptyText}>
+                  {monthFilter
+                    ? 'No media was added in this month.'
+                    : 'Everything you import is encrypted on this device and visible only here.'}
+                </Text>
+                {!monthFilter && (
+                  <Pressable style={styles.emptyButton} onPress={() => void onImport()}>
+                    <Ionicons name="add" size={18} color="#fff" />
+                    <Text style={styles.emptyButtonText}>Import media</Text>
+                  </Pressable>
+                )}
+              </View>
+            }
+          />
+        </View>
+      </GestureDetector>
+
+      {/* Sort + view options menu */}
       <Modal
         visible={sortMenuOpen}
         transparent
@@ -378,6 +529,61 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
                 color={colors.textMuted}
               />
             </Pressable>
+            {isGrid ? (
+              <>
+                <View style={styles.menuDivider} />
+                <Text style={styles.menuTitle}>Grid style</Text>
+                <View style={styles.styleRow}>
+                  {GRID_STYLES.map(([style, label]) => (
+                    <Pressable
+                      key={style}
+                      style={[styles.styleChip, gridStyle === style && styles.styleChipOn]}
+                      onPress={() => setGridStyle(style)}
+                    >
+                      <Text
+                        style={[
+                          styles.styleChipText,
+                          gridStyle === style && styles.styleChipTextOn,
+                        ]}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={styles.stepperRow}>
+                  <Text style={styles.menuRowText}>Columns</Text>
+                  <View style={styles.stepper}>
+                    <Pressable
+                      hitSlop={8}
+                      style={styles.stepperBtn}
+                      onPress={() => setColumns(columns - 1)}
+                      disabled={columns <= MIN_COLUMNS}
+                    >
+                      <Ionicons
+                        name="remove"
+                        size={18}
+                        color={columns <= MIN_COLUMNS ? colors.textMuted : colors.text}
+                      />
+                    </Pressable>
+                    <Text style={styles.stepperValue}>{columns}</Text>
+                    <Pressable
+                      hitSlop={8}
+                      style={styles.stepperBtn}
+                      onPress={() => setColumns(columns + 1)}
+                      disabled={columns >= MAX_COLUMNS}
+                    >
+                      <Ionicons
+                        name="add"
+                        size={18}
+                        color={columns >= MAX_COLUMNS ? colors.textMuted : colors.text}
+                      />
+                    </Pressable>
+                  </View>
+                </View>
+                <Text style={styles.menuHint}>Tip: pinch the grid to resize</Text>
+              </>
+            ) : null}
           </View>
         </Pressable>
       </Modal>
@@ -418,10 +624,46 @@ const styles = StyleSheet.create({
   headerTitle: { color: colors.text, fontSize: 22, fontWeight: '700' },
   headerCount: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
   headerBtn: { width: 34, alignItems: 'center' },
+  listWrap: { flex: 1 },
   listContent: { paddingHorizontal: spacing.sm, paddingBottom: 32 },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+    backgroundColor: colors.accentDim,
+    borderRadius: 10,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 7,
+    alignSelf: 'flex-start',
+  },
+  filterChipText: { color: colors.text, fontSize: 13, fontWeight: '500' },
+  highlights: { paddingBottom: spacing.sm },
+  highlightsRow: { paddingHorizontal: spacing.md, gap: 14 },
+  highlightItem: { width: 64, alignItems: 'center', gap: 4 },
+  highlightCircle: { width: 64, height: 64, borderRadius: 32, borderWidth: 2, borderColor: colors.line },
+  highlightCircleActive: { borderColor: colors.accent },
+  highlightLabel: { color: colors.textMuted, fontSize: 11, fontWeight: '500' },
+  highlightLabelActive: { color: colors.accent, fontWeight: '700' },
   cell: { flex: 1, padding: 2 },
-  cellThumb: { aspectRatio: 1, width: '100%' },
+  cellThumb: { width: '100%', backgroundColor: colors.surfaceElevated },
   cellThumbSelected: { borderWidth: 2, borderColor: colors.accent },
+  checkWrap: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.8)',
+    backgroundColor: 'rgba(0,0,0,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkWrapOn: { backgroundColor: colors.accent, borderColor: colors.accent },
+  rowSelected: { borderWidth: 1, borderColor: colors.accent },
   playBadge: {
     position: 'absolute',
     left: 8,
@@ -463,20 +705,6 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   simBannerText: { flex: 1, color: colors.text, fontSize: 13, fontWeight: '500' },
-  checkWrap: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255,255,255,0.8)',
-    backgroundColor: 'rgba(0,0,0,0.35)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkWrapOn: { backgroundColor: colors.accent, borderColor: colors.accent },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -487,7 +715,6 @@ const styles = StyleSheet.create({
     marginVertical: 3,
     gap: spacing.md,
   },
-  rowSelected: { borderWidth: 1, borderColor: colors.accent },
   rowThumb: { width: 56, height: 56 },
   rowBody: { flex: 1, gap: 2 },
   rowName: { color: colors.text, fontSize: 15, fontWeight: '500' },
@@ -511,36 +738,65 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceElevated,
     borderRadius: 14,
     paddingVertical: spacing.sm,
-    width: 280,
+    width: 300,
+    paddingHorizontal: spacing.sm,
   },
   menuTitle: {
     color: colors.textMuted,
     fontSize: 12,
     fontWeight: '600',
     textTransform: 'uppercase',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
   menuRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: 12,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 11,
   },
   menuRowText: { color: colors.text, fontSize: 15 },
-  menuDivider: { height: 1, backgroundColor: colors.line, marginVertical: spacing.xs },
-  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center' },
-  progressCard: {
-    backgroundColor: colors.surfaceElevated,
-    borderRadius: 16,
-    padding: spacing.xl,
-    width: 280,
-    alignItems: 'center',
-    gap: spacing.sm,
+  menuHint: {
+    color: colors.textMuted,
+    fontSize: 11,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.sm,
   },
-  progressTitle: { color: colors.text, fontSize: 16, fontWeight: '600' },
-  progressText: { color: colors.accent, fontSize: 14, fontWeight: '600' },
-  progressFile: { color: colors.textMuted, fontSize: 12, maxWidth: 220 },
-  progressNote: { color: colors.textMuted, fontSize: 11, marginTop: spacing.xs },
+  menuDivider: { height: 1, backgroundColor: colors.line, marginVertical: spacing.xs },
+  styleRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: spacing.md, paddingBottom: spacing.sm },
+  styleChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  styleChipOn: { backgroundColor: colors.accentDim, borderColor: colors.accent },
+  styleChipText: { color: colors.textMuted, fontSize: 13, fontWeight: '500' },
+  styleChipTextOn: { color: colors.accent, fontWeight: '700' },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 8,
+  },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  stepperBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperValue: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    minWidth: 20,
+    textAlign: 'center',
+  },
 });

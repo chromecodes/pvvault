@@ -3,6 +3,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { unzipSync } from 'fflate';
+import { dimsFromBytes } from './imageDims';
 import {
   encryptBytes,
   encryptFileTo,
@@ -43,6 +44,9 @@ export interface ImportFile {
   mediaType: MediaType;
   mimeType?: string | null;
   folderId: string | null;
+  width?: number | null;
+  height?: number | null;
+  durationMs?: number | null;
 }
 
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
@@ -155,9 +159,9 @@ export async function importFiles(
         mime: file.mimeType ?? null,
         ext,
         size: new File(file.uri).size,
-        width: null,
-        height: null,
-        duration_ms: null,
+        width: file.width ?? null,
+        height: file.height ?? null,
+        duration_ms: file.durationMs ?? null,
         date_taken: null, // EXIF parsing lands with the similarity update
         date_added: Date.now(),
         content_hash: hash,
@@ -198,6 +202,9 @@ export async function importAssets(
       mediaType,
       mimeType: asset.mimeType,
       folderId,
+      width: asset.width || null,
+      height: asset.height || null,
+      durationMs: asset.duration ?? null,
     });
   }
   return importFiles(files, onProgress);
@@ -264,6 +271,7 @@ export async function importZip(
     const segments = path.split('/').filter(Boolean);
     const name = segments.pop()!;
     const mediaType = mediaTypeForName(name)!;
+    const dims = mediaType === 'image' ? dimsFromBytes(data) : null;
 
     // Stage to a temp file so the standard pipeline (hash/thumb/encrypt) can read it
     const temp = new File(zipDir, `${randomId()}_${name}`);
@@ -271,7 +279,17 @@ export async function importZip(
     try {
       const targetFolder = await folderForPath(segments);
       const res = await importFiles(
-        [{ uri: temp.uri, name, mediaType, mimeType: null, folderId: targetFolder }],
+        [
+          {
+            uri: temp.uri,
+            name,
+            mediaType,
+            mimeType: null,
+            folderId: targetFolder,
+            width: dims?.width ?? null,
+            height: dims?.height ?? null,
+          },
+        ],
         (p) => onProgress?.({ ...p, done: i, total, current: path, phase: p.phase ?? 'encrypt' })
       );
       summary.imported += res.imported;
