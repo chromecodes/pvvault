@@ -367,7 +367,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const renderItem = ({ item }: { item: VaultItem }) =>
     viewMode === 'list' ? renderRow({ item }) : gridStyle === 'masonry' ? renderMasonryCell({ item }) : renderGridCell({ item });
 
-  const highlights = !selectMode && monthGroups.length > 1 ? (
+  const highlights = !selectMode && monthGroups.length >= 1 ? (
     <View style={styles.highlights}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.highlightsRow}>
         {monthGroups.map((g) => {
