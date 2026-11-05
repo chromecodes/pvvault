@@ -1,20 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
+import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ScrollView } from 'react-native-gesture-handler';
 import { Thumb } from '@/components/Thumb';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { setStoryPins } from '@/lib/db';
 import { mediaFileFor } from '@/lib/vault';
 import { colors, spacing } from '@/lib/theme';
-import type { Story, StoryFit, VaultItem } from '@/lib/types';
+import type { Story, VaultItem } from '@/lib/types';
 
 /**
- * Story player: slideshow of the ordered group. Reference frames ("pins")
- * rebuild the narrative around the chosen starting images.
+ * Story player: slideshow at `fps` images per second (120 fps = 120 images in 1s).
+ * Reference frames ("pins") rebuild the narrative around the chosen images.
  */
 export default function StoryScreen() {
   const { key } = useLocalSearchParams<{ key: string }>();
@@ -22,28 +22,23 @@ export default function StoryScreen() {
 
   const stories = useStoriesStore((s) => s.stories);
   const building = useStoriesStore((s) => s.building);
-  const pace = useVaultStore((s) => s.storyPace);
   const fps = useVaultStore((s) => s.storyFps);
   const fit = useVaultStore((s) => s.storyFit);
-  const bump = useVaultStore((s) => s.bump);
 
   const story = useMemo(() => stories.find((s) => s.key === storyKey), [stories, storyKey]);
 
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // auto-advance
+  // auto-advance: fps = images per second
+  const intervalMs = Math.max(8, Math.round(1000 / fps));
   useEffect(() => {
-    if (timer.current) clearInterval(timer.current);
     if (!playing || !story || story.items.length < 2) return;
-    timer.current = setInterval(() => {
+    const t = setInterval(() => {
       setIndex((i: number) => (i + 1) % story.items.length);
-    }, pace * 1000);
-    return () => {
-      if (timer.current) clearInterval(timer.current);
-    };
-  }, [playing, pace, story]);
+    }, intervalMs);
+    return () => clearInterval(t);
+  }, [playing, intervalMs, story]);
 
   const current = story?.items[Math.min(index, (story?.items.length ?? 1) - 1)];
 
@@ -53,18 +48,15 @@ export default function StoryScreen() {
       ? story.pins.filter((p: string) => p !== current.id)
       : [...story.pins, current.id];
     await setStoryPins(story.key, pins);
-    // rebuild narrative around the new references
     const reordered = await rebuildOrder(story, pins);
     const updated: Story = { ...story, pins, items: reordered };
     useStoriesStore.setState({
       stories: useStoriesStore.getState().stories.map((s) => (s.key === story.key ? updated : s)),
     });
-    bump();
-    const newIndex = updated.items.findIndex((i) => i.id === current.id);
-    setIndex(Math.max(0, newIndex));
+    setIndex(Math.max(0, updated.items.findIndex((i) => i.id === current.id)));
   };
 
-  if (!story && !building) {
+  if (!story) {
     return (
       <View style={styles.screen}>
         <SafeAreaView edges={['top']} style={styles.headerSafe}>
@@ -76,21 +68,13 @@ export default function StoryScreen() {
           </View>
         </SafeAreaView>
         <View style={styles.center}>
-          <Text style={styles.hintText}>Story not found — regenerating…</Text>
+          <Text style={styles.hintText}>{building ? 'Loading story…' : 'Story not found — regenerating…'}</Text>
         </View>
       </View>
     );
   }
 
-  if (!story) {
-    return (
-      <View style={styles.screen}>
-        <View style={styles.center}>
-          <Text style={styles.hintText}>Loading story…</Text>
-        </View>
-      </View>
-    );
-  }
+  const pinned = !!current && story.pins.includes(current.id);
 
   return (
     <View style={styles.screen}>
@@ -102,8 +86,7 @@ export default function StoryScreen() {
           <View style={styles.headerTitleWrap}>
             <Text style={styles.headerTitle}>{story.title}</Text>
             <Text style={styles.headerCount}>
-              {story.items.length} images · {pace}s / image · {fps} fps
-              {story.pins.length > 0 ? ` · ${story.pins.length} ref` : ''}
+              {story.items.length} images · {fps} fps{pinned ? ' · pinned ref' : ''}
             </Text>
           </View>
           <Pressable
@@ -111,7 +94,7 @@ export default function StoryScreen() {
             onPress={() =>
               Alert.alert(
                 'Export story as video',
-                `Exporting "${story.title}" (${story.items.length} images, ${fps} fps) needs the native encoder — shipping in the next update. The player above is exactly what will be exported.`
+                `Exporting "${story.title}" (${story.items.length} frames @ ${fps} fps) needs the native encoder — shipping in the next update.`
               )
             }
             style={styles.headerBtn}
@@ -121,15 +104,17 @@ export default function StoryScreen() {
         </View>
       </SafeAreaView>
 
-      {/* Player */}
+      {/* Player — fit changes remount the image so contain/cover/fill always apply */}
       <Pressable style={styles.player} onPress={() => setPlaying((p) => !p)}>
         {current && (
           <Image
+            key={`${current.id}-${fit}`}
             source={mediaFileFor(current)}
-            style={StyleSheet.absoluteFill}
-            contentFit={fit as StoryFit}
-            transition={Math.min(400, Math.max(120, 1000 / fps))}
+            style={{ width: '100%', height: '100%' }}
+            contentFit={fit}
+            transition={Math.min(240, Math.max(60, Math.round(intervalMs / 3)))}
             cachePolicy="memory"
+            recyclingKey={current.id}
           />
         )}
         {!playing && (
@@ -137,42 +122,41 @@ export default function StoryScreen() {
             <Ionicons name="play" size={30} color="rgba(255,255,255,0.9)" />
           </View>
         )}
-        <View style={styles.progressRow}>
-          {story.items.map((_item: VaultItem, i: number) => (
-            <View key={i} style={[styles.progressDot, i === index && styles.progressDotOn]} />
-          ))}
+        {/* Scrubber at the bottom */}
+        <View style={styles.scrubberWrap}>
+          <Scrubber count={story.items.length} index={index} onPick={setIndex} />
+          <Text style={styles.scrubberLabel}>
+            {index + 1} / {story.items.length}
+          </Text>
         </View>
       </Pressable>
 
       {/* Controls */}
       <View style={styles.controls}>
-        <Pressable style={styles.ctlBtn} onPress={() => setIndex((i) => (i - 1 + story.items.length) % story.items.length)}>
+        <Pressable
+          style={styles.ctlBtn}
+          onPress={() => setIndex((i: number) => (i - 1 + story.items.length) % story.items.length)}
+        >
           <Ionicons name="play-skip-back" size={20} color={colors.text} />
         </Pressable>
         <Pressable style={styles.ctlBtnBig} onPress={() => setPlaying((p) => !p)}>
           <Ionicons name={playing ? 'pause' : 'play'} size={24} color={colors.accent} />
         </Pressable>
-        <Pressable style={styles.ctlBtn} onPress={() => setIndex((i) => (i + 1) % story.items.length)}>
+        <Pressable
+          style={styles.ctlBtn}
+          onPress={() => setIndex((i: number) => (i + 1) % story.items.length)}
+        >
           <Ionicons name="play-skip-forward" size={20} color={colors.text} />
         </Pressable>
         <View style={styles.ctlSpacer} />
         <Pressable
-          style={[styles.pinBtn, current && story.pins.includes(current.id) && styles.pinBtnOn]}
+          style={[styles.pinBtn, pinned && styles.pinBtnOn]}
           onPress={() => void togglePin()}
           disabled={!current}
         >
-          <Ionicons
-            name="pin"
-            size={16}
-            color={current && story.pins.includes(current.id) ? colors.accent : colors.text}
-          />
-          <Text
-            style={[
-              styles.pinBtnText,
-              current && story.pins.includes(current.id) && { color: colors.accent },
-            ]}
-          >
-            {current && story.pins.includes(current.id) ? 'Reference set' : 'Set as reference'}
+          <Ionicons name="pin" size={16} color={pinned ? colors.accent : colors.text} />
+          <Text style={[styles.pinBtnText, pinned && { color: colors.accent }]}>
+            {pinned ? 'Reference set' : 'Set as reference'}
           </Text>
         </Pressable>
       </View>
@@ -203,8 +187,55 @@ async function rebuildOrder(story: Story, pins: string[]) {
       )
     );
   }
-  const members = story.items;
-  return orderCluster(members, vecs, pins);
+  return orderCluster(story.items, vecs, pins);
+}
+
+/**
+ * Draggable scrubber: track + thumb, drag or tap to seek.
+ * Pure gesture-handler — no native slider dependency.
+ */
+function Scrubber({
+  count,
+  index,
+  onPick,
+}: {
+  count: number;
+  index: number;
+  onPick: (i: number) => void;
+}) {
+  const [trackW, setTrackW] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const progress = count > 1 ? index / (count - 1) : 0;
+
+  const pan = Gesture.Pan()
+    .runOnJS(true)
+    .minDistance(1)
+    .onBegin((e) => setOffset(e.absoluteX - progress * trackW))
+    .onUpdate((e) => {
+      if (trackW <= 0 || count <= 1) return;
+      const r = Math.max(0, Math.min(1, (e.absoluteX - offset) / trackW));
+      onPick(Math.round(r * (count - 1)));
+    });
+  const tap = Gesture.Tap()
+    .runOnJS(true)
+    .onEnd((e) => {
+      if (trackW <= 0 || count <= 1) return;
+      onPick(Math.round(Math.max(0, Math.min(1, e.x / trackW)) * (count - 1)));
+    });
+
+  return (
+    <GestureDetector gesture={Gesture.Race(pan, tap)}>
+      <View
+        style={styles.track}
+        onLayout={(e) => setTrackW(e.nativeEvent.layout.width)}
+        hitSlop={{ top: 12, bottom: 12 }}
+      >
+        <View style={styles.trackBg} />
+        <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
+        <View style={[styles.thumb, { left: `${progress * 100}%` }]} />
+      </View>
+    </GestureDetector>
+  );
 }
 
 /** Horizontal ordered strip (tap to jump). */
@@ -256,7 +287,7 @@ const styles = StyleSheet.create({
   pauseBadge: {
     position: 'absolute',
     alignSelf: 'center',
-    bottom: 60,
+    bottom: 70,
     width: 64,
     height: 64,
     borderRadius: 32,
@@ -264,17 +295,43 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  progressRow: {
+  scrubberWrap: {
     position: 'absolute',
-    top: 10,
-    left: 12,
-    right: 12,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 3,
+    left: 16,
+    right: 16,
+    bottom: 14,
+    gap: 4,
   },
-  progressDot: { width: 12, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.3)' },
-  progressDotOn: { backgroundColor: '#fff' },
+  track: { height: 28, justifyContent: 'center' },
+  trackBg: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.25)',
+  },
+  trackFill: {
+    position: 'absolute',
+    left: 0,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+  },
+  thumb: {
+    position: 'absolute',
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: '#fff',
+    marginLeft: -7,
+  },
+  scrubberLabel: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 11,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
   controls: {
     flexDirection: 'row',
     alignItems: 'center',

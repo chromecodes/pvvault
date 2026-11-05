@@ -278,7 +278,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       <Pressable
         onPress={() => onItemPress(item)}
         onLongPress={() => onItemLongPress(item)}
-        style={styles.cell}
+        style={({ pressed }) => [styles.cell, pressed && styles.cellPressed]}
       >
         <Thumb
           item={item}
@@ -311,7 +311,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       <Pressable
         onPress={() => onItemPress(item)}
         onLongPress={() => onItemLongPress(item)}
-        style={styles.cell}
+        style={({ pressed }) => [styles.cell, pressed && styles.cellPressed]}
       >
         <Thumb
           item={item}
@@ -650,6 +650,7 @@ const styles = StyleSheet.create({
   highlightLabel: { color: colors.textMuted, fontSize: 11, fontWeight: '500' },
   highlightLabelActive: { color: colors.accent, fontWeight: '700' },
   cell: { flex: 1, padding: 2 },
+  cellPressed: { opacity: 0.75 },
   cellThumb: { width: '100%', backgroundColor: colors.surfaceElevated },
   cellThumbSelected: { borderWidth: 2, borderColor: colors.accent },
   checkWrap: {

@@ -73,7 +73,10 @@ export default function StoriesScreen() {
 function StoryCard({ story }: { story: Story }) {
   const cover = story.items[0];
   return (
-    <Pressable style={styles.card} onPress={() => router.push(`/story/${story.key}`)}>
+    <Pressable
+      style={({ pressed }) => [styles.card, pressed && { opacity: 0.75, transform: [{ scale: 0.98 }] }]}
+      onPress={() => router.push(`/story/${story.key}`)}
+    >
       <View style={styles.cardThumbWrap}>
         <Thumb item={cover} radius={12} style={styles.cardThumb} showDuration={false} />
         <View style={styles.countBadge}>

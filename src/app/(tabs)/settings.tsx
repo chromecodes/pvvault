@@ -1,15 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { getStats, type VaultStats } from '@/lib/db';
-import {
-  STORY_FPS,
-  STORY_PACES,
-  STORY_THRESHOLDS,
-  useVaultStore,
-  type StoryFit,
-} from '@/lib/store';
+import { STORY_FPS, STORY_THRESHOLDS, useVaultStore, type StoryFit } from '@/lib/store';
 
 import {
   backfillEmbeddings,
@@ -27,8 +21,6 @@ export default function SettingsScreen() {
   const bump = useVaultStore((s) => s.bump);
   const storyThreshold = useVaultStore((s) => s.storyThreshold);
   const setStoryThreshold = useVaultStore((s) => s.setStoryThreshold);
-  const storyPace = useVaultStore((s) => s.storyPace);
-  const setStoryPace = useVaultStore((s) => s.setStoryPace);
   const storyFps = useVaultStore((s) => s.storyFps);
   const setStoryFps = useVaultStore((s) => s.setStoryFps);
   const storyFit = useVaultStore((s) => s.storyFit);
@@ -139,7 +131,7 @@ export default function SettingsScreen() {
           <ActivityIndicator size="large" color={colors.accent} />
         </View>
       ) : (
-        <View style={styles.body}>
+        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Vault contents</Text>
             <StatRow
@@ -219,22 +211,9 @@ export default function SettingsScreen() {
                 );
               })}
             </View>
-            <Text style={styles.securityText}>Slideshow pace (seconds per image)</Text>
-            <View style={styles.chipRow}>
-              {STORY_PACES.map((p) => {
-                const active = Math.abs(storyPace - p) < 0.001;
-                return (
-                  <Pressable
-                    key={p}
-                    style={[styles.chip, active && styles.chipOn]}
-                    onPress={() => setStoryPace(p)}
-                  >
-                    <Text style={[styles.chipText, active && styles.chipTextOn]}>{p}s</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <Text style={styles.securityText}>Frames per second (player + export)</Text>
+            <Text style={styles.securityText}>
+              Frames per second — 120 fps plays 120 images in one second.
+            </Text>
             <View style={styles.chipRow}>
               {STORY_FPS.map((f) => {
                 const active = storyFps === f;
@@ -283,7 +262,7 @@ export default function SettingsScreen() {
           </View>
 
           <Text style={styles.footer}>PVVault v0.1.0 · MVP</Text>
-        </View>
+        </ScrollView>
       )}
     </SafeAreaView>
   );
@@ -303,7 +282,8 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
   header: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.md },
   title: { color: colors.text, fontSize: 22, fontWeight: '700' },
-  body: { flex: 1, paddingHorizontal: spacing.lg, gap: spacing.md },
+  body: { flex: 1 },
+  bodyContent: { paddingHorizontal: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl },
   busyWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   card: {
     backgroundColor: colors.surface,

@@ -28,6 +28,7 @@ export function Thumb({ item, style, radius = 10, showDuration = true }: ThumbPr
           contentFit="cover"
           transition={100}
           cachePolicy="memory"
+          recyclingKey={item.id}
         />
       ) : (
         <View style={[StyleSheet.absoluteFill, styles.placeholder]}>
