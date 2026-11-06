@@ -17,7 +17,6 @@ import {
 import {
   Gesture,
   GestureDetector,
-  type GestureStateManager,
 } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from './Thumb';
