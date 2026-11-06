@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
-import { useVideoPlayer, VideoView } from 'expo-video';
+import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { useEvent } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
@@ -87,14 +87,10 @@ function ShortPage({
   const [progress, setProgress] = useState(0);
   const [failed, setFailed] = useState(false);
   const [paused, setPaused] = useState(false);
-
-  const player = useVideoPlayer(null, (p) => {
-    p.loop = true;
-  });
-  const playerStatus = useEvent(player, 'statusChange', { status: player.status, error: undefined });
-  useEffect(() => {
-    console.log(`[probe] player status: ${playerStatus.status}`, playerStatus.error ? String(playerStatus.error) : '');
-  }, [playerStatus.status, playerStatus.error]);
+  const playerRef = useRef<VideoPlayer | null>(null);
+  const handlePlayerCreated = useCallback((pl: VideoPlayer | null) => {
+    playerRef.current = pl;
+  }, []);
 
   const wantKey = useMemo(() => `${story.key}-${fps}-${fit}`, [story, fps, fit]);
   const videoUri = built && built.key === wantKey ? built.uri : null;
@@ -135,7 +131,9 @@ function ShortPage({
   const togglePin = async () => {
     const n = story.items.length;
     // the image currently on screen: playback position maps to image index
-    const idx = Math.min(n - 1, Math.floor((player.currentTime * fps) % n));
+    const p = playerRef.current;
+    const pos = p ? p.currentTime : 0;
+    const idx = Math.min(n - 1, Math.floor((pos * fps) % n));
     const target = story.items[idx];
     const pins = story.pins.includes(target.id)
       ? story.pins.filter((p: string) => p !== target.id)
@@ -175,13 +173,15 @@ function ShortPage({
   const pinnedNow = story.pins.length > 0;
 
   return (
-    <Pressable style={[styles.page, { width, height }]} onPress={() => setPaused((p) => !p)}>
+    <View style={[styles.page, { width, height }]}>
       {videoUri ? (
-        <VideoView
-          player={player}
-          contentFit="contain"
-          nativeControls={false}
-          style={StyleSheet.absoluteFill}
+        <StoryVideo
+          key={videoUri}
+          uri={videoUri}
+          active={active}
+          paused={paused}
+          onPlayerCreated={handlePlayerCreated}
+          onTap={() => setPaused((pv) => !pv)}
         />
       ) : (
         <View style={styles.building}>
@@ -238,6 +238,54 @@ function ShortPage({
           </View>
         ) : null}
       </View>
+    </View>
+  );
+}
+
+/** Owns the player for one built video. Remounts per video (keyed by uri). */
+function StoryVideo({
+  uri,
+  active,
+  paused,
+  onTap,
+  onPlayerCreated,
+}: {
+  uri: string;
+  active: boolean;
+  paused: boolean;
+  onTap: () => void;
+  onPlayerCreated: (p: VideoPlayer | null) => void;
+}) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+  });
+  const playerStatus = useEvent(player, 'statusChange', { status: player.status, error: undefined });
+
+  useEffect(() => {
+    onPlayerCreated(player);
+    return () => onPlayerCreated(null);
+  }, [player, onPlayerCreated]);
+
+  useEffect(() => {
+    console.log(`[probe] video status: ${playerStatus.status}`, playerStatus.error ? String(playerStatus.error) : '');
+  }, [playerStatus.status, playerStatus.error]);
+
+  useEffect(() => {
+    if (!active || paused) {
+      player.pause();
+      return;
+    }
+    void player.play();
+  }, [active, paused, player]);
+
+  return (
+    <Pressable style={StyleSheet.absoluteFill} onPress={onTap}>
+      <VideoView
+        player={player}
+        contentFit="contain"
+        nativeControls={false}
+        style={StyleSheet.absoluteFill}
+      />
     </Pressable>
   );
 }
