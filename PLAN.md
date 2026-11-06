@@ -136,7 +136,21 @@ Main feature: k-NN similarity — user picks a "source point" image, everything 
 - Tags/albums, trash with recovery
 - Local streaming server for zero-decrypt-to-disk video playback
 
-## Update 1 — Folders + ZIP import (built, pending device verification)
+## Update 2 — Stories as native video shorts (built, pending device verification)
+- [x] Native encoder module `modules/story-encoder` (Kotlin): MediaCodec AVC + EGL input
+      surface + MediaMuxer; images composited at 1080p from ORIGINAL full-res files;
+      fit (contain/cover/fill) baked at encode; progress events
+- [x] Shorts UI: vertical swipe feed (FlatList paging), VideoView playback (native = fluid),
+      tap to pause, lazy per-story encode w/ % progress, cached by story-order+fps+fit
+- [x] Pin workflow: pause at any frame → "Set this frame as reference" → playback position
+      maps to image index → story re-ordered → video re-encodes
+- [x] Share/Export: expo-sharing sends the MP4 (it IS a video file now)
+- [x] fps = images/second (120 fps = 120 images in 1s; encoder caps effective rate at 60)
+- [x] Removed: JS flipbook, scrubber, 1080px frame backfill
+- [ ] Device verification: encode speed on 292-image story, smoothness, pins
+- [ ] Later: Ken Burns/zoompan, audio track, direct-to-Photos export
+
+## Update 1 — Folders + ZIP import (done)
 - [x] DB migration v3: folders (nested, parent_id) + items.folder_id
 - [x] Folders tab: root list w/ counts, create, delete (long-press; contents preserved:
       items -> unfiled, subfolders -> up one level)
