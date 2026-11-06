@@ -40,7 +40,21 @@ function storyVideoKey(story: Story, opts: StoryVideoOpts): string {
 }
 
 export async function buildStoryVideo(story: Story, opts: StoryVideoOpts): Promise<string> {
-  const key = storyVideoKey(story, opts);
+  // cap canvas to shorts-standard 1080x1920 (encoder-safe), preserve aspect, even dims
+  let w = Math.max(2, Math.round(opts.width));
+  let h = Math.max(2, Math.round(opts.height));
+  if (h > 1920) {
+    w = Math.round((w * 1920) / h);
+    h = 1920;
+  }
+  if (w > 1080) {
+    h = Math.round((h * 1080) / w);
+    w = 1080;
+  }
+  w -= w % 2;
+  h -= h % 2;
+  const capped = { ...opts, width: w, height: h };
+  const key = storyVideoKey(story, capped);
   if (!outDir.exists) outDir.create();
   const out = new File(outDir, `${key}.mp4`);
   if (out.exists && out.size > 1024) return out.uri;
@@ -56,6 +70,7 @@ export async function buildStoryVideo(story: Story, opts: StoryVideoOpts): Promi
     })
     .filter((f): f is { uri: string; frames: number } => f !== null);
   if (frames.length < 2) throw new Error('Not enough images in this story');
+  const encOpts: StoryVideoOpts = { ...capped, onProgress: opts.onProgress };
 
   const sub = opts.onProgress
     ? Native.addListener('onEncodeProgress', (ev) => {

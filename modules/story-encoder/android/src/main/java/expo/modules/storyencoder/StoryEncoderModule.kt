@@ -85,14 +85,17 @@ class StoryEncoderModule : Module() {
       setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
     }
 
+    android.util.Log.d("StoryEncoder", "encode start: ${width}x${height} @$fps fps, ${frames.size} images, fit=$fit")
     val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     var egl: EncoderEgl? = null
     try {
       encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+      android.util.Log.d("StoryEncoder", "encoder configured")
       val inputSurface = encoder.createInputSurface()
       encoder.start()
       egl = EncoderEgl(inputSurface, width, height)
+      android.util.Log.d("StoryEncoder", "egl ready")
       val program = GlProgram()
       val texture = GlTexture()
 
@@ -151,12 +154,16 @@ class StoryEncoderModule : Module() {
       }
       return outFile.absolutePath
     } catch (e: Throwable) {
+      android.util.Log.e("StoryEncoder", "encode failed", e)
       try { muxer.release() } catch (_: Throwable) {}
       try { egl?.release() } catch (_: Throwable) {}
       try { encoder.stop() } catch (_: Throwable) {}
       try { encoder.release() } catch (_: Throwable) {}
       outFile.delete()
-      throw e
+      throw CodedException(
+        "ERR_ENCODE_FAILED",
+        RuntimeException(e.message ?: "encoding failed at unknown step", e)
+      )
     }
   }
 
@@ -179,6 +186,7 @@ class StoryEncoderModule : Module() {
           state.trackIndex = muxer.addTrack(encoder.outputFormat)
           muxer.start()
           state.muxerStarted = true
+          android.util.Log.d("StoryEncoder", "muxer started, track $state.trackIndex")
         }
         outIndex >= 0 -> {
           val buffer = encoder.getOutputBuffer(outIndex)
