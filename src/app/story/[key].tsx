@@ -1,33 +1,115 @@
+/* eslint-disable react-hooks/refs -- player/refs are only accessed in callbacks and effects */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
-import { useEvent } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
-
 import { buildStoryVideo, storyImageDurationSec, storyVideoKey } from '@/lib/encoder';
-import { TimelineRibbon } from '@/components/TimelineRibbon';
 import { colors, spacing } from '@/lib/theme';
+import { TimelineRibbon } from '@/components/TimelineRibbon';
 import type { Story, VaultItem } from '@/lib/types';
 
+const RIBBON_H = 140; // header row + thumbs + padding
+const SCRUBBER_H = 44;
+const FIXED_BOTTOM = RIBBON_H + SCRUBBER_H;
+
 /**
- * Shorts-style player: vertical swipe between stories. Each page plays the
- * story's natively-encoded MP4 (built once from originals, cached) — true video.
+ * Shorts-style player with a fixed bottom toolbar:
+ * video scrubber + timeline ribbon (tap = jump · hold+drag = reorder).
+ * Changes are STAGED — press Rebuild to render a new video.
  */
 export default function StoryScreen() {
   const { key } = useLocalSearchParams<{ key: string }>();
   const stories = useStoriesStore((s) => s.stories);
   const building = useStoriesStore((s) => s.building);
+  const fps = useVaultStore((s) => s.storyFps);
+  const fit = useVaultStore((s) => s.storyFit);
+  const bump = useVaultStore((s) => s.bump);
   const { width, height } = useWindowDimensions();
+
   const [activeKey, setActiveKey] = useState<string | null>(key);
+  const [activeTime, setActiveTime] = useState(0);
+  const [activeDuration, setActiveDuration] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [loop, setLoop] = useState(true);
+  const [buildTick, setBuildTick] = useState(0);
+  const [builtKeys, setBuiltKeys] = useState<Record<string, string>>({});
+  const activePlayerRef = useRef<VideoPlayer | null>(null);
 
   const initialIndex = Math.max(
     0,
     stories.findIndex((s) => s.key === key)
   );
+  const activeIndex = Math.max(
+    0,
+    stories.findIndex((s) => s.key === activeKey)
+  );
+  const activeStory = stories[activeIndex];
+  const imgDur = useMemo(() => storyImageDurationSec(fps), [fps]);
+  const currentIndex = activeStory
+    ? Math.min(activeStory.items.length - 1, Math.floor(activeTime / imgDur))
+    : 0;
+
+  const handlePlayerCreated = useCallback(
+    (storyKey: string, p: VideoPlayer | null) => {
+      if (storyKey === activeKey) activePlayerRef.current = p;
+    },
+    [activeKey]
+  );
+
+  const handleTimeChange = useCallback(
+    (storyKey: string, t: number, d: number) => {
+      if (storyKey !== activeKey) return;
+      setActiveTime(t);
+      if (d > 0) setActiveDuration(d);
+    },
+    [activeKey]
+  );
+
+  const handleReorder = useCallback(
+    (storyKey: string, items: VaultItem[]) => {
+      useStoriesStore.setState({
+        stories: useStoriesStore.getState().stories.map((s) =>
+          s.key === storyKey ? { ...s, items } : s
+        ),
+      });
+    },
+    []
+  );
+
+  const handleBuilt = useCallback((storyKey: string, videoKey: string) => {
+    setBuiltKeys((m) => ({ ...m, [storyKey]: videoKey }));
+  }, []);
+
+  const seek = (t: number) => {
+    const p = activePlayerRef.current;
+    if (!p) return;
+    p.currentTime = Math.max(0, t);
+    setActiveTime(Math.max(0, t));
+  };
+
+  const seekToIndex = (i: number) => {
+    if (!activeStory) return;
+    const n = activeStory.items.length;
+    seek(((((i % n) + n) % n) * imgDur) + 0.001);
+    setPaused(false);
+  };
+
+  const toggleLoop = () => {
+    const next = !loop;
+    setLoop(next);
+    if (activePlayerRef.current) activePlayerRef.current.loop = next;
+  };
+
+  // staged changes? (video key differs from the built one)
+  const needsRebuild =
+    !!activeStory &&
+    !!builtKeys[activeStory.key] &&
+    storyVideoKey(activeStory, { fps, fit, width: 1080, height: 1920 }) !== builtKeys[activeStory.key];
 
   if (!building && stories.length === 0) {
     return (
@@ -47,6 +129,8 @@ export default function StoryScreen() {
     );
   }
 
+  const pageHeight = Math.max(200, height - FIXED_BOTTOM);
+
   return (
     <View style={styles.screen}>
       <FlatList
@@ -54,17 +138,64 @@ export default function StoryScreen() {
         keyExtractor={(s) => s.key}
         pagingEnabled
         initialScrollIndex={initialIndex}
-        getItemLayout={(_d, i) => ({ length: height, offset: height * i, index: i })}
-        renderItem={({ item }) => <ShortPage story={item} active={activeKey === item.key} width={width} height={height} />}
+        getItemLayout={(_d, i) => ({ length: pageHeight, offset: pageHeight * i, index: i })}
+        renderItem={({ item }) => (
+          <ShortPage
+            story={item}
+            active={activeKey === item.key}
+            width={width}
+            pageHeight={pageHeight}
+            paused={paused}
+            loop={loop}
+            fps={fps}
+            fit={fit}
+            buildTick={buildTick}
+            onTogglePause={() => setPaused((p) => !p)}
+            onTimeChange={handleTimeChange}
+            onPlayerCreated={handlePlayerCreated}
+            onBuilt={handleBuilt}
+          />
+        )}
         onViewableItemsChanged={({ viewableItems }) => {
           const top = viewableItems.find((v) => v.isViewable);
-          if (top) setActiveKey(top.item.key);
+          if (top) {
+            setActiveKey(top.item.key);
+            activePlayerRef.current = null;
+            setActiveTime(0);
+            setActiveDuration(0);
+          }
         }}
         viewabilityConfig={{ itemVisiblePercentThreshold: 80 }}
         windowSize={2}
         initialNumToRender={1}
         showsVerticalScrollIndicator={false}
       />
+
+      {/* Fixed bottom toolbar: scrubber + timeline ribbon */}
+      {activeStory && (
+        <View style={styles.fixedBottom}>
+          <ScrubberRow
+            position={activeTime}
+            duration={activeDuration > 0 ? activeDuration : activeStory.items.length * imgDur}
+            loop={loop}
+            onToggleLoop={toggleLoop}
+            needsRebuild={needsRebuild}
+            onRebuild={() => {
+              setBuildTick((t) => t + 1);
+              bump();
+            }}
+            onSeek={seek}
+            disabled={!activePlayerRef.current}
+          />
+          <TimelineRibbon
+            story={activeStory}
+            currentIndex={currentIndex}
+            playing={!paused && !!activePlayerRef.current}
+            onSeekIndex={seekToIndex}
+            onReorder={(items) => handleReorder(activeStory.key, items)}
+          />
+        </View>
+      )}
     </View>
   );
 }
@@ -73,39 +204,54 @@ function ShortPage({
   story,
   active,
   width,
-  height,
+  pageHeight,
+  paused,
+  loop,
+  fps,
+  fit,
+  buildTick,
+  onTogglePause,
+  onTimeChange,
+  onPlayerCreated,
+  onBuilt,
 }: {
   story: Story;
   active: boolean;
   width: number;
-  height: number;
+  pageHeight: number;
+  paused: boolean;
+  loop: boolean;
+  fps: number;
+  fit: 'contain' | 'cover' | 'fill';
+  buildTick: number;
+  onTogglePause: () => void;
+  onTimeChange: (storyKey: string, t: number, d: number) => void;
+  onPlayerCreated: (storyKey: string, p: VideoPlayer | null) => void;
+  onBuilt: (storyKey: string, videoKey: string) => void;
 }) {
-  const fps = useVaultStore((s) => s.storyFps);
-  const fit = useVaultStore((s) => s.storyFit);
+  const fitRef = useRef(fit);
+  const storyRef = useRef(story);
+  const fpsRef = useRef(fps);
+  useEffect(() => {
+    fitRef.current = fit;
+    storyRef.current = story;
+    fpsRef.current = fps;
+  }, [fit, story, fps]);
 
   const [built, setBuilt] = useState<{ key: string; uri: string } | null>(null);
   const [progress, setProgress] = useState(0);
   const [failed, setFailed] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const playerRef = useRef<VideoPlayer | null>(null);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const handlePlayerCreated = useCallback((pl: VideoPlayer | null) => {
-    playerRef.current = pl;
-  }, []);
-  const handleIndexChange = useCallback((i: number) => setCurrentIndex(i), []);
 
-  const imgDur = useMemo(() => storyImageDurationSec(fps), [fps]);
   const wantKey = useMemo(
-    () => storyVideoKey(story, { fps, fit, width, height }),
-    [story, fps, fit, width, height]
+    () => storyVideoKey(story, { fps, fit, width: 1080, height: 1920 }),
+    [story, fps, fit]
   );
   const videoUri = built && built.key === wantKey ? built.uri : null;
 
-  // build lazily when the page is active
-  useEffect(() => {
-    console.log(`[probe] build effect: active=${active} wantKey=${wantKey} built=${built?.key ?? 'none'}`);
-    if (!active) return;
-    if (built && built.key === wantKey) return;
+  const build = useCallback(() => {
+    const s = storyRef.current;
+    const f = fpsRef.current;
+    const fitMode = fitRef.current;
     let alive = true;
     void (async () => {
       await Promise.resolve();
@@ -113,16 +259,18 @@ function ShortPage({
       setProgress(0);
       setFailed(false);
       try {
-        const uri = await buildStoryVideo(story, {
-          fps,
-          fit,
-          width,
-          height,
+        const uri = await buildStoryVideo(s, {
+          fps: f,
+          fit: fitMode,
+          width: 1080,
+          height: 1920,
           onProgress: (p) => {
             if (alive) setProgress(p);
           },
         });
-        if (alive) setBuilt({ key: wantKey, uri });
+        const videoKey = storyVideoKey(s, { fps: f, fit: fitMode, width: 1080, height: 1920 });
+        onBuilt(s.key, videoKey);
+        if (alive) setBuilt({ key: videoKey, uri });
       } catch (e) {
         console.warn('story encode failed', e);
         if (alive) setFailed(true);
@@ -131,8 +279,58 @@ function ShortPage({
     return () => {
       alive = false;
     };
+  }, []);
+
+  // first build when the page becomes active
+  useEffect(() => {
+    if (!active || built) return;
+    const cleanup = build();
+    return cleanup;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, wantKey, built, story]);
+  }, [active]);
+
+  // manual rebuild (Rebuild button bumps buildTick)
+  const lastTick = useRef(buildTick);
+  useEffect(() => {
+    if (buildTick === lastTick.current) return;
+    lastTick.current = buildTick;
+    build();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buildTick, onBuilt]);
+
+  const player = useVideoPlayer(videoUri ?? null, (p) => {
+    p.loop = true;
+  });
+
+  // report playback time + duration to the screen
+  useEffect(() => {
+    if (!videoUri) return;
+    const t = setInterval(() => {
+      onTimeChange(story.key, player.currentTime, player.duration);
+    }, 300);
+    return () => clearInterval(t);
+  }, [videoUri, player, onTimeChange, story.key]);
+
+  // apply loop
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/immutability -- imperative player API
+    player.loop = loop;
+  }, [loop, player]);
+
+  // play/pause
+  useEffect(() => {
+    if (!videoUri || !active) {
+      player.pause();
+      return;
+    }
+    if (paused) player.pause();
+    else void player.play();
+  }, [paused, active, videoUri, player]);
+
+  // register/unregister the player for the screen-level controls
+  useEffect(() => {
+    onPlayerCreated(story.key, videoUri ? player : null);
+  }, [story.key, videoUri, player, onPlayerCreated]);
 
   const onShare = async () => {
     if (!videoUri) return;
@@ -141,43 +339,14 @@ function ShortPage({
     }
   };
 
-  const seekToIndex = useCallback(
-    (i: number) => {
-      const pl = playerRef.current;
-      const n = story.items.length;
-      if (!pl || n === 0) return;
-      pl.currentTime = ((((i % n) + n) % n) * imgDur) + 0.001;
-      setPaused(false);
-      void pl.play();
-    },
-    [story.items.length, imgDur]
-  );
-
-  const onReorder = useCallback(
-    (items: VaultItem[]) => {
-      useStoriesStore.setState({
-        stories: useStoriesStore.getState().stories.map((s) =>
-          s.key === story.key ? { ...s, items } : s
-        ),
-      });
-    },
-    [story.key]
-  );
-
-  const pinnedNow = story.pins.length > 0;
-
   return (
-    <View style={[styles.page, { width, height }]}>
+    <View style={[styles.page, { width, height: pageHeight }]}>
       {videoUri ? (
-        <StoryVideo
-          key={videoUri}
-          uri={videoUri}
-          active={active}
-          paused={paused}
-          onPlayerCreated={handlePlayerCreated}
-          onTap={() => setPaused((pv) => !pv)}
-          fps={fps}
-          onIndexChange={handleIndexChange}
+        <VideoView
+          player={player}
+          contentFit="contain"
+          nativeControls={false}
+          style={StyleSheet.absoluteFill}
         />
       ) : (
         <View style={styles.building}>
@@ -206,7 +375,7 @@ function ShortPage({
             {story.title}
           </Text>
           <Text style={styles.subText}>
-            {story.items.length} images · {fps} img/s{pinnedNow ? ' · has reference' : ''}
+            {story.items.length} images · {fps} img/s
           </Text>
         </View>
         <Pressable hitSlop={10} onPress={() => void onShare()} style={styles.headerBtn}>
@@ -217,87 +386,89 @@ function ShortPage({
           />
         </Pressable>
       </View>
-
-      <View pointerEvents="box-none" style={styles.overlayBottom}>
-        {paused && videoUri ? (
-          <View style={styles.playBadge}>
-            <Ionicons name="play" size={26} color="rgba(255,255,255,0.9)" />
-          </View>
-        ) : null}
-      </View>
-
-      {/* Timeline ribbon toolbar: tap = jump · hold+drag = reorder · pin mode = references */}
-      <TimelineRibbon
-        story={story}
-        currentIndex={Math.min(currentIndex, story.items.length - 1)}
-        playing={!paused && !!videoUri}
-        fps={fps}
-        onSeekIndex={seekToIndex}
-        onReorder={onReorder}
-      />
+      {paused && videoUri ? (
+        <View pointerEvents="none" style={styles.playBadge}>
+          <Ionicons name="play" size={26} color="rgba(255,255,255,0.9)" />
+        </View>
+      ) : null}
+      {/* tap layer for pause/play */}
+      <Pressable style={StyleSheet.absoluteFill} onPress={onTogglePause} />
     </View>
   );
 }
 
-/** Owns the player for one built video. Remounts per video (keyed by uri). */
-function StoryVideo({
-  uri,
-  active,
-  paused,
-  onTap,
-  onPlayerCreated,
-  fps,
-  onIndexChange,
+/** Fixed scrubber row: seek slider + loop toggle + rebuild button */
+function ScrubberRow({
+  position,
+  duration,
+  loop,
+  onToggleLoop,
+  needsRebuild,
+  onRebuild,
+  onSeek,
+  disabled,
 }: {
-  uri: string;
-  active: boolean;
-  paused: boolean;
-  onTap: () => void;
-  onPlayerCreated: (p: VideoPlayer | null) => void;
-  fps: number;
-  onIndexChange: (i: number) => void;
+  position: number;
+  duration: number;
+  loop: boolean;
+  onToggleLoop: () => void;
+  needsRebuild: boolean;
+  onRebuild: () => void;
+  onSeek: (t: number) => void;
+  disabled: boolean;
 }) {
-  const player = useVideoPlayer(uri, (p) => {
-    p.loop = true;
-  });
-  const playerStatus = useEvent(player, 'statusChange', { status: player.status, error: undefined });
-  const imgDur = storyImageDurationSec(fps);
+  const [trackW, setTrackW] = useState(0);
+  const [dragT, setDragT] = useState<number | null>(null);
+  const shown = dragT ?? position;
+  const ratio = duration > 0 ? Math.max(0, Math.min(1, shown / duration)) : 0;
 
-  useEffect(() => {
-    onPlayerCreated(player);
-    return () => onPlayerCreated(null);
-  }, [player, onPlayerCreated]);
+  const pan = Gesture.Pan()
+    .runOnJS(true)
+    .minDistance(1)
+    .onUpdate((e) => {
+      if (trackW <= 0 || disabled) return;
+      const r = Math.max(0, Math.min(1, (e.absoluteX - 12) / (trackW - 24)));
+      setDragT(r * duration);
+    })
+    .onEnd((e) => {
+      if (trackW <= 0 || disabled) return;
+      const r = Math.max(0, Math.min(1, (e.absoluteX - 12) / (trackW - 24)));
+      onSeek(r * duration);
+      setDragT(null);
+    });
 
-  useEffect(() => {
-    console.log(`[probe] video status: ${playerStatus.status}`, playerStatus.error ? String(playerStatus.error) : '');
-  }, [playerStatus.status, playerStatus.error]);
-
-  useEffect(() => {
-    if (!active || paused) {
-      player.pause();
-      return;
-    }
-    void player.play();
-  }, [active, paused, player]);
-
-  // which story image is on screen right now (drives the timeline highlight)
-  useEffect(() => {
-    const t = setInterval(() => {
-      if (playerStatus.status !== 'readyToPlay') return;
-      onIndexChange(Math.floor(player.currentTime / imgDur));
-    }, 350);
-    return () => clearInterval(t);
-  }, [player, playerStatus.status, imgDur, onIndexChange]);
+  const fmt = (t: number) => {
+    const s = Math.floor(t);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
 
   return (
-    <Pressable style={StyleSheet.absoluteFill} onPress={onTap}>
-      <VideoView
-        player={player}
-        contentFit="contain"
-        nativeControls={false}
-        style={StyleSheet.absoluteFill}
-      />
-    </Pressable>
+    <View style={styles.scrubWrap}>
+      <View style={styles.scrubRow}>
+        <Text style={styles.timeText}>{fmt(shown)}</Text>
+        <GestureDetector gesture={pan}>
+          <View
+            style={styles.track}
+            onLayout={(e) => setTrackW(e.nativeEvent.layout.width)}
+            hitSlop={{ top: 12, bottom: 12 }}
+          >
+            <View style={styles.trackBg} />
+            <View style={[styles.trackFill, { width: `${ratio * 100}%` }]} />
+            <View style={[styles.thumb, { left: `${ratio * 100}%` }]} />
+          </View>
+        </GestureDetector>
+        <Text style={styles.timeText}>{fmt(duration)}</Text>
+        <Pressable hitSlop={8} onPress={onToggleLoop} style={styles.loopBtn}>
+          <Ionicons name="repeat" size={18} color={loop ? colors.accent : colors.textMuted} />
+        </Pressable>
+        {needsRebuild ? (
+          <Pressable style={styles.rebuildBtn} onPress={onRebuild}>
+            <Ionicons name="construct-outline" size={14} color={colors.accent} />
+            <Text style={styles.rebuildText}>Rebuild</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
   );
 }
 
@@ -314,7 +485,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: { color: colors.text, fontSize: 20, fontWeight: '700' },
   headerBtn: { width: 38, alignItems: 'center' },
-  page: { flex: 1, backgroundColor: '#000' },
+  page: { backgroundColor: '#000', overflow: 'hidden' },
   building: {
     position: 'absolute',
     top: 0,
@@ -335,34 +506,13 @@ const styles = StyleSheet.create({
     right: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingTop: 46,
+    paddingTop: 42,
     paddingBottom: 8,
     paddingHorizontal: 12,
   },
   headerCenter: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
   titleText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   subText: { color: 'rgba(255,255,255,0.7)', fontSize: 12, marginTop: 1 },
-  overlayBottom: {
-    position: 'absolute',
-    bottom: 30,
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-    gap: 12,
-  },
-  pinBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(11,14,19,0.7)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.3)',
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
-  pinBtnOn: { borderColor: colors.accent, backgroundColor: colors.accentDim },
-  pinBtnText: { color: '#fff', fontSize: 12, fontWeight: '600' },
   playBadge: {
     position: 'absolute',
     alignSelf: 'center',
@@ -373,5 +523,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  fixedBottom: {
+    backgroundColor: 'rgba(11,14,19,0.97)',
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+  },
+  scrubWrap: { paddingHorizontal: spacing.md, paddingTop: 8 },
+  scrubRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  timeText: {
+    color: colors.textMuted,
+    fontSize: 11,
+    fontVariant: ['tabular-nums'],
+    minWidth: 34,
+    textAlign: 'center',
+  },
+  track: { flex: 1, height: 26, justifyContent: 'center' },
+  trackBg: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.25)',
+  },
+  trackFill: {
+    position: 'absolute',
+    left: 0,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+  },
+  thumb: {
+    position: 'absolute',
+    width: 13,
+    height: 13,
+    borderRadius: 7,
+    backgroundColor: '#fff',
+    marginLeft: -7,
+  },
+  loopBtn: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+  rebuildBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.accentDim,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  rebuildText: { color: colors.accent, fontSize: 11, fontWeight: '700' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

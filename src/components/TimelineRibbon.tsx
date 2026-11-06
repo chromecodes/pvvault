@@ -1,30 +1,37 @@
 /*
- * eslint-disable react-hooks/refs -- every ref here is touched only inside
- * gesture callbacks (never during render); the compiler lint cannot see that.
+ * eslint-disable react-hooks/refs -- refs here are only touched inside gesture
+ * callbacks and press handlers, never during render; the compiler lint cannot
+ * see the call context through the gesture builder chain.
  */
 /* eslint-disable react-hooks/refs */
-import { useEffect, useRef, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
-import { ScrollView as RNScrollView, type ScrollViewInstance } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { useCallback, useRef, useState } from 'react';
+import {
+  Animated,
+  Pressable,
+  ScrollView as RNScrollView,
+  type ScrollViewInstance,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  Gesture,
+  GestureDetector,
+  type GestureStateManager,
+} from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
-/*
- * eslint-disable react-hooks/refs -- every ref here is only touched inside
- * gesture callbacks (never during render); the compiler lint cannot see that.
- */
 import { Thumb } from './Thumb';
 import { setStoryPins } from '@/lib/db';
 import { useStoriesStore } from '@/lib/store';
 import { colors, spacing } from '@/lib/theme';
 import type { Story, VaultItem } from '@/lib/types';
 
-const SLOT = 58; // thumb 52 + gap 6
+const SLOT = 78; // thumb 72 + gap 6
 
 interface Props {
   story: Story;
   currentIndex: number;
   playing: boolean;
-  fps: number;
   onSeekIndex: (i: number) => void;
   onReorder: (items: VaultItem[]) => void;
 }
@@ -32,18 +39,16 @@ interface Props {
 /**
  * Timeline ribbon: every story image in order.
  * - tap a thumb: seek the video there
- * - hold + drag: reorder (live; video re-encodes on drop)
- * - 📌 pin mode: taps toggle reference frames
+ * - hold + drag: reorder manually (drop applies; press Rebuild to render)
+ * - 📌 pin mode: taps toggle reference-frame markers
  */
 export function TimelineRibbon({
   story,
   currentIndex,
   playing,
-  fps,
   onSeekIndex,
   onReorder,
 }: Props) {
-  // manual order while dragging; falls back to the story order
   const [dragOrder, setDragOrder] = useState<VaultItem[] | null>(null);
   const order = dragOrder ?? story.items;
 
@@ -52,71 +57,44 @@ export function TimelineRibbon({
   const [scrollEnabled, setScrollEnabled] = useState(true);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const scrollXRef = useRef(0);
-  const ribbonXRef = useRef(0);
-  const ribbonWRef = useRef(0);
   const drag = useRef({ index: 0, grabOffset: 0, active: false }).current;
   const activatedRef = useRef(false);
   const shifts = useRef(new Map<string, Animated.Value>()).current;
   const pinCount = story.pins.length;
 
-  const getShift = (id: string): Animated.Value => {
-    let v = shifts.get(id);
-    if (!v) {
-      v = new Animated.Value(0);
-      shifts.set(id, v);
-    }
-    return v;
-  };
-
-  const beginDrag = (absoluteX: number) => {
-    const contentX = absoluteX - 12 + scrollXRef.current;
-    const idx = Math.max(0, Math.min(order.length - 1, Math.floor(contentX / SLOT)));
-    const dragged = order[idx];
-    if (!dragged) return;
-    setDragOrder([...order]);
-    setDragId(dragged.id);
-    setScrollEnabled(false);
-    drag.index = idx;
-    drag.grabOffset = contentX - idx * SLOT;
-    drag.active = true;
-    activatedRef.current = false;
-    getShift(dragged.id).setValue(0);
-  };
-
-  const commitDrag = () => {
-    if (!drag.active) return;
-    drag.active = false;
-    activatedRef.current = false;
-    if (dragId) {
-      getShift(dragId).setValue(0);
-      const changed = order.some((it, i) => it.id !== story.items[i]?.id);
-      if (changed) onReorder(order);
-    }
-    setDragId(null);
-    setScrollEnabled(true);
-  };
-
-  const pan = Gesture.Pan()
-    .runOnJS(true)
-    .manualActivation(true)
-    .onTouchesMove((_e, sm) => {
-      if (dragId && drag.active && !activatedRef.current) {
-        sm.activate();
-        activatedRef.current = true;
+  const getShift = useCallback(
+    (id: string): Animated.Value => {
+      let v = shifts.get(id);
+      if (!v) {
+        v = new Animated.Value(0);
+        shifts.set(id, v);
       }
-    })
-    .onUpdate((e) => {
+      return v;
+    },
+    [shifts]
+  );
+
+  const beginDrag = useCallback(
+    (contentX: number) => {
+      const idx = Math.max(0, Math.min(order.length - 1, Math.floor(contentX / SLOT)));
+      const dragged = order[idx];
+      if (!dragged) return;
+      setDragOrder([...order]);
+      setDragId(dragged.id);
+      setScrollEnabled(false);
+      drag.index = idx;
+      drag.grabOffset = contentX - idx * SLOT;
+      drag.active = true;
+      activatedRef.current = false;
+      getShift(dragged.id).setValue(0);
+    },
+    [order, drag, getShift]
+  );
+
+  const updateDrag = useCallback(
+    (contentX: number) => {
       if (!dragId || !drag.active) return;
-      const contentX = e.absoluteX - 12 + scrollXRef.current;
-      // dragged thumb follows the finger
       getShift(dragId).setValue(contentX - drag.grabOffset - drag.index * SLOT);
-      // edge auto-scroll
-      if (e.absoluteX > ribbonWRef.current - 44) {
-        scrollRef.current?.scrollTo({ x: scrollXRef.current + 14, animated: false });
-      } else if (e.absoluteX < 44) {
-        scrollRef.current?.scrollTo({ x: Math.max(0, scrollXRef.current - 14), animated: false });
-      }
-      // slot swap when the thumb center crosses a neighbor
       const center = contentX - drag.grabOffset + SLOT / 2;
       const target = Math.max(0, Math.min(order.length - 1, Math.floor(center / SLOT)));
       if (target !== drag.index) {
@@ -126,36 +104,55 @@ export function TimelineRibbon({
         drag.index = target;
         setDragOrder(arr);
       }
+    },
+    [dragId, drag, order, getShift]
+  );
+
+  const endDrag = useCallback(() => {
+    if (!drag.active) return;
+    drag.active = false;
+    activatedRef.current = false;
+    if (dragId) getShift(dragId).setValue(0);
+    const changed = order.some((it, i) => it.id !== story.items[i]?.id);
+    if (changed) onReorder(order);
+    setDragId(null);
+    setScrollEnabled(true);
+  }, [drag, dragId, order, story.items, getShift, onReorder]);
+
+  // content X inside the strip = screen X - ribbon padding + scroll offset
+  const pan = Gesture.Pan()
+    .runOnJS(true)
+    .manualActivation(true)
+    .onTouchesMove((_e, stateManager) => {
+      if (dragId && drag.active && !activatedRef.current) {
+        stateManager.activate();
+        activatedRef.current = true;
+      }
     })
-    .onEnd(() => commitDrag())
-    .onFinalize(() => commitDrag());
+    .onUpdate((e) => {
+      if (!dragId || !drag.active) return;
+      updateDrag(e.absoluteX - 12 + scrollXRef.current);
+    })
+    .onEnd(() => endDrag())
+    .onFinalize(() => endDrag());
 
   const longPress = Gesture.LongPress()
     .runOnJS(true)
     .minDuration(260)
-    .onStart((e) => beginDrag(e.absoluteX));
+    .onStart((e) => beginDrag(e.absoluteX - 12 + scrollXRef.current));
 
   const togglePin = (item: VaultItem) => {
     const pins = story.pins.includes(item.id)
       ? story.pins.filter((pid: string) => pid !== item.id)
       : [...story.pins, item.id];
     void setStoryPins(story.key, pins);
-    // marker only — manual order stays authoritative
-    updateStoryPins(story.key, pins);
-  };
-
-  const autoCenter = (idx: number) => {
-    if (dragId || ribbonWRef.current <= 0) return;
-    scrollRef.current?.scrollTo({
-      x: Math.max(0, idx * SLOT - ribbonWRef.current / 2 + SLOT / 2),
-      animated: true,
+    // marker only — the manual order stays authoritative
+    useStoriesStore.setState({
+      stories: useStoriesStore.getState().stories.map((s) =>
+        s.key === story.key ? { ...s, pins } : s
+      ),
     });
   };
-
-  useEffect(() => {
-    if (playing) autoCenter(currentIndex);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentIndex, playing]);
 
   return (
     <View style={styles.wrap}>
@@ -167,20 +164,13 @@ export function TimelineRibbon({
         >
           <Ionicons name="pin" size={12} color={pinMode ? colors.accent : colors.textMuted} />
           <Text style={[styles.pinModeText, pinMode && { color: colors.accent }]}>
-            {pinMode ? 'Pin mode ON' : `References ${pinCount > 0 ? `(${pinCount})` : ''}`}
+            {pinMode ? 'Pin mode ON' : `References${pinCount > 0 ? ` (${pinCount})` : ''}`}
           </Text>
         </Pressable>
-        <Text style={styles.headerHint}>hold & drag · tap to jump</Text>
+        <Text style={styles.headerHint}>hold & drag to reorder</Text>
       </View>
       <GestureDetector gesture={Gesture.Race(longPress, pan)}>
-        <View
-          style={styles.trackWrap}
-          onLayout={(e) => {
-            ribbonWRef.current = e.nativeEvent.layout.width;
-            // content starts after the track's horizontal padding
-            ribbonXRef.current = 12;
-          }}
-        >
+        <View style={styles.trackWrap}>
           <RNScrollView
             ref={scrollRef}
             horizontal
@@ -212,14 +202,14 @@ export function TimelineRibbon({
                       <Thumb item={item} radius={6} showDuration={false} />
                       {pinned && (
                         <View style={styles.pinBadge}>
-                          <Ionicons name="pin" size={10} color={colors.accent} />
+                          <Ionicons name="pin" size={11} color={colors.accent} />
                         </View>
                       )}
                       {pinMode && (
-                        <View style={[styles.pinBadge, { right: 2 }]}>
+                        <View style={[styles.pinBadge, { left: 'auto', right: 2 }]}>
                           <Ionicons
                             name={pinned ? 'checkmark-circle' : 'add-circle-outline'}
-                            size={12}
+                            size={13}
                             color={pinned ? colors.accent : '#fff'}
                           />
                         </View>
@@ -236,21 +226,12 @@ export function TimelineRibbon({
   );
 }
 
-// updates the story's pins without touching the manual order
-function updateStoryPins(key: string, pins: string[]) {
-  useStoriesStore.setState({
-    stories: useStoriesStore.getState().stories.map((s) =>
-      s.key === key ? { ...s, pins } : s
-    ),
-  });
-}
-
 const styles = StyleSheet.create({
   wrap: {
-    backgroundColor: 'rgba(11,14,19,0.92)',
+    backgroundColor: 'rgba(11,14,19,0.94)',
     borderTopWidth: 1,
     borderTopColor: colors.line,
-    paddingBottom: spacing.sm,
+    paddingBottom: spacing.xs,
   },
   headerRow: {
     flexDirection: 'row',
@@ -276,9 +257,16 @@ const styles = StyleSheet.create({
   pinModeText: { color: colors.textMuted, fontSize: 10, fontWeight: '600' },
   trackWrap: { overflow: 'hidden' },
   trackContent: { paddingHorizontal: spacing.md },
-  slot: { width: 52, marginRight: 6 },
+  slot: { width: 72, marginRight: 6 },
   slotDragging: { zIndex: 10, elevation: 10 },
-  thumbBtn: { width: 52, height: 52, borderRadius: 6, overflow: 'hidden', borderWidth: 2, borderColor: 'transparent' },
+  thumbBtn: {
+    width: 72,
+    height: 88,
+    borderRadius: 6,
+    overflow: 'hidden',
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
   thumbCurrent: { borderColor: '#fff' },
   thumbPinned: { borderColor: colors.accent },
   pinBadge: {
