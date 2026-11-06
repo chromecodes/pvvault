@@ -212,7 +212,8 @@ export default function SettingsScreen() {
               })}
             </View>
             <Text style={styles.securityText}>
-              Frames per second — 120 fps plays 120 images in one second.
+              Speed — images per second. Stories play as real encoded videos; above 60 is capped
+              by the encoder.
             </Text>
             <View style={styles.chipRow}>
               {STORY_FPS.map((f) => {
@@ -228,7 +229,7 @@ export default function SettingsScreen() {
                 );
               })}
             </View>
-            <Text style={styles.securityText}>Image fit</Text>
+            <Text style={styles.securityText}>Image fit (applied when the story video is built)</Text>
             <View style={styles.chipRow}>
               {(['contain', 'cover', 'fill'] as StoryFit[]).map((f) => {
                 const active = storyFit === f;

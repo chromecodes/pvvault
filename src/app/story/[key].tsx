@@ -1,118 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Image } from 'expo-image';
-import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
+import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
+import { useVideoPlayer, VideoView } from 'expo-video';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Thumb } from '@/components/Thumb';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { setStoryPins } from '@/lib/db';
-import { frameFileFor, mediaFileFor, thumbFileFor } from '@/lib/vault';
+import { buildStoryVideo } from '@/lib/encoder';
 import { colors, spacing } from '@/lib/theme';
-import type { Story, VaultItem } from '@/lib/types';
+import type { Story } from '@/lib/types';
 
 /**
- * Story player: slideshow at `fps` images per second (120 fps = 120 images in 1s).
- * Reference frames ("pins") rebuild the narrative around the chosen images.
+ * Shorts-style player: vertical swipe between stories. Each page plays the
+ * story's natively-encoded MP4 (built once from originals, cached) — true video.
  */
 export default function StoryScreen() {
   const { key } = useLocalSearchParams<{ key: string }>();
-  const storyKey = key as string;
-
   const stories = useStoriesStore((s) => s.stories);
   const building = useStoriesStore((s) => s.building);
-  const fps = useVaultStore((s) => s.storyFps);
-  const fit = useVaultStore((s) => s.storyFit);
+  const { width, height } = useWindowDimensions();
+  const [activeKey, setActiveKey] = useState<string | null>(key);
 
-  const story = useMemo(() => stories.find((s) => s.key === storyKey), [stories, storyKey]);
+  const initialIndex = Math.max(
+    0,
+    stories.findIndex((s) => s.key === key)
+  );
 
-  const [index, setIndex] = useState(0);
-  const [playing, setPlaying] = useState(true);
-
-  // --- video-like sequencer ---
-  // Elapsed-clock on requestAnimationFrame: the displayed frame is always the
-  // correct one for the current time (no drift, no skipped accumulation).
-  // High fps uses 512px thumbnails (fast decode sustains the rate); low fps
-  // slideshows use full-resolution originals. Next frames are prefetched so
-  // cuts are instant — no transition, no blink.
-  const intervalMs = Math.max(8, Math.round(1000 / fps));
-  // fast playback (>10 fps): 512px thumbs (decode ~5ms) — quality irrelevant at speed
-  // slow playback: 1080px story frames (decode ~30ms) — quality matters here
-  const fastMode = fps > 10;
-  const elapsedRef = useRef(0);
-  const startRef = useRef(0);
-
-  const frameUri = (i: number): string | null => {
-    if (!story) return null;
-    const item = story.items[((i % story.items.length) + story.items.length) % story.items.length];
-    const first = fastMode ? thumbFileFor(item) : frameFileFor(item);
-    const second = fastMode ? frameFileFor(item) : thumbFileFor(item);
-    if (first && first.exists) return first.uri;
-    if (second && second.exists) return second.uri;
-    const f = mediaFileFor(item);
-    return f.exists ? f.uri : null;
-  };
-
-  const seekTo = (i: number) => {
-    const n = story?.items.length ?? 0;
-    if (n === 0) return;
-    const wrapped = ((i % n) + n) % n;
-    elapsedRef.current = wrapped * intervalMs;
-    startRef.current = Date.now() - elapsedRef.current;
-    setIndex(wrapped);
-  };
-
-  useEffect(() => {
-    // story/fps changed: restart clock from zero (index self-corrects on first tick)
-    elapsedRef.current = 0;
-    startRef.current = Date.now();
-  }, [storyKey, intervalMs]);
-
-  useEffect(() => {
-    if (!playing || !story || story.items.length < 2) return;
-    startRef.current = Date.now() - elapsedRef.current;
-    let raf = 0;
-    const tick = () => {
-      const total = story.items.length * intervalMs;
-      const e = (Date.now() - startRef.current) % total;
-      elapsedRef.current = e;
-      const idx = Math.min(story.items.length - 1, Math.floor(e / intervalMs));
-      // functional update: React bails out when the frame hasn't changed
-      setIndex((prev: number) => (prev === idx ? prev : idx));
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing, intervalMs, story]);
-
-  // Prefetch the next frames so hard cuts never blank
-  useEffect(() => {
-    if (!story) return;
-    for (let k = 1; k <= 3; k++) {
-      const uri = frameUri(index + k);
-      if (uri) void Image.prefetch(uri);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, story, fastMode]);
-
-  const current = story?.items[Math.min(index, (story?.items.length ?? 1) - 1)];
-
-  const togglePin = async () => {
-    if (!story || !current) return;
-    const pins = story.pins.includes(current.id)
-      ? story.pins.filter((p: string) => p !== current.id)
-      : [...story.pins, current.id];
-    await setStoryPins(story.key, pins);
-    const reordered = await rebuildOrder(story, pins);
-    const updated: Story = { ...story, pins, items: reordered };
-    useStoriesStore.setState({
-      stories: useStoriesStore.getState().stories.map((s) => (s.key === story.key ? updated : s)),
-    });
-    setIndex(Math.max(0, updated.items.findIndex((i) => i.id === current.id)));
-  };
-
-  if (!story) {
+  if (!building && stories.length === 0) {
     return (
       <View style={styles.screen}>
         <SafeAreaView edges={['top']} style={styles.headerSafe}>
@@ -120,205 +35,209 @@ export default function StoryScreen() {
             <Pressable hitSlop={12} onPress={() => router.back()} style={styles.headerBtn}>
               <Ionicons name="arrow-back" size={24} color={colors.text} />
             </Pressable>
-            <Text style={styles.headerTitle}>Story</Text>
+            <Text style={styles.headerTitle}>Stories</Text>
           </View>
         </SafeAreaView>
         <View style={styles.center}>
-          <Text style={styles.hintText}>{building ? 'Loading story…' : 'Story not found — regenerating…'}</Text>
+          <Text style={styles.hintText}>No stories yet</Text>
         </View>
       </View>
     );
   }
 
-  const pinned = !!current && story.pins.includes(current.id);
-
   return (
     <View style={styles.screen}>
-      <SafeAreaView edges={['top']} style={styles.headerSafe}>
-        <View style={styles.header}>
-          <Pressable hitSlop={12} onPress={() => router.back()} style={styles.headerBtn}>
-            <Ionicons name="arrow-back" size={24} color={colors.text} />
-          </Pressable>
-          <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerTitle}>{story.title}</Text>
-            <Text style={styles.headerCount}>
-              {story.items.length} images · {fps} fps{pinned ? ' · pinned ref' : ''}
-            </Text>
-          </View>
-          <Pressable
-            hitSlop={10}
-            onPress={() =>
-              Alert.alert(
-                'Export story as video',
-                `Exporting "${story.title}" (${story.items.length} frames @ ${fps} fps) needs the native encoder — shipping in the next update.`
-              )
-            }
-            style={styles.headerBtn}
-          >
-            <Ionicons name="download-outline" size={22} color={colors.accent} />
-          </Pressable>
-        </View>
-      </SafeAreaView>
-
-      {/* Player — fit changes remount the image so contain/cover/fill always apply */}
-      <Pressable style={styles.player} onPress={() => setPlaying((p) => !p)}>
-        {current && frameUri(index) && (
-          <Image
-            key={fit}
-            source={frameUri(index)!}
-            style={{ width: '100%', height: '100%' }}
-            contentFit={fit}
-            cachePolicy="memory"
-            recyclingKey={current.id}
-          />
-        )}
-        {!playing && (
-          <View style={styles.pauseBadge}>
-            <Ionicons name="play" size={30} color="rgba(255,255,255,0.9)" />
-          </View>
-        )}
-        {/* Scrubber at the bottom */}
-        <View style={styles.scrubberWrap}>
-          <Scrubber count={story.items.length} index={index} onPick={seekTo} />
-          <Text style={styles.scrubberLabel}>
-            {index + 1} / {story.items.length}
-          </Text>
-        </View>
-      </Pressable>
-
-      {/* Controls */}
-      <View style={styles.controls}>
-        <Pressable style={styles.ctlBtn} onPress={() => seekTo(index - 1)}>
-          <Ionicons name="play-skip-back" size={20} color={colors.text} />
-        </Pressable>
-        <Pressable style={styles.ctlBtnBig} onPress={() => setPlaying((p) => !p)}>
-          <Ionicons name={playing ? 'pause' : 'play'} size={24} color={colors.accent} />
-        </Pressable>
-        <Pressable style={styles.ctlBtn} onPress={() => seekTo(index + 1)}>
-          <Ionicons name="play-skip-forward" size={20} color={colors.text} />
-        </Pressable>
-        <View style={styles.ctlSpacer} />
-        <Pressable
-          style={[styles.pinBtn, pinned && styles.pinBtnOn]}
-          onPress={() => void togglePin()}
-          disabled={!current}
-        >
-          <Ionicons name="pin" size={16} color={pinned ? colors.accent : colors.text} />
-          <Text style={[styles.pinBtnText, pinned && { color: colors.accent }]}>
-            {pinned ? 'Reference set' : 'Set as reference'}
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Ordered strip */}
-      <View style={styles.stripWrap}>
-        <StoryStrip story={story} index={index} onPick={seekTo} />
-      </View>
+      <FlatList
+        data={stories}
+        keyExtractor={(s) => s.key}
+        pagingEnabled
+        initialScrollIndex={initialIndex}
+        getItemLayout={(_d, i) => ({ length: height, offset: height * i, index: i })}
+        renderItem={({ item }) => <ShortPage story={item} active={activeKey === item.key} width={width} height={height} />}
+        onViewableItemsChanged={({ viewableItems }) => {
+          const top = viewableItems.find((v) => v.isViewable);
+          if (top) setActiveKey(top.item.key);
+        }}
+        viewabilityConfig={{ itemVisiblePercentThreshold: 80 }}
+        windowSize={2}
+        initialNumToRender={1}
+        showsVerticalScrollIndicator={false}
+      />
     </View>
   );
 }
 
-/** Re-orders a story around new pins using the same chain heuristic. */
-async function rebuildOrder(story: Story, pins: string[]) {
-  const { getImageEmbeddings } = await import('@/lib/db');
-  const { orderCluster } = await import('@/lib/stories');
-  const rows = await getImageEmbeddings();
-  const vecs = new Map<string, Float32Array>();
-  for (const r of rows) {
-    if (!r.embedding) continue;
-    vecs.set(
-      r.id,
-      new Float32Array(
-        r.embedding.buffer.slice(
-          r.embedding.byteOffset,
-          r.embedding.byteOffset + r.embedding.byteLength
-        )
-      )
-    );
-  }
-  return orderCluster(story.items, vecs, pins);
-}
-
-/**
- * Draggable scrubber: track + thumb, drag or tap to seek.
- * Pure gesture-handler — no native slider dependency.
- */
-function Scrubber({
-  count,
-  index,
-  onPick,
-}: {
-  count: number;
-  index: number;
-  onPick: (i: number) => void;
-}) {
-  const [trackW, setTrackW] = useState(0);
-  const [offset, setOffset] = useState(0);
-  const progress = count > 1 ? index / (count - 1) : 0;
-
-  const pan = Gesture.Pan()
-    .runOnJS(true)
-    .minDistance(1)
-    .onBegin((e) => setOffset(e.absoluteX - progress * trackW))
-    .onUpdate((e) => {
-      if (trackW <= 0 || count <= 1) return;
-      const r = Math.max(0, Math.min(1, (e.absoluteX - offset) / trackW));
-      onPick(Math.round(r * (count - 1)));
-    });
-  const tap = Gesture.Tap()
-    .runOnJS(true)
-    .onEnd((e) => {
-      if (trackW <= 0 || count <= 1) return;
-      onPick(Math.round(Math.max(0, Math.min(1, e.x / trackW)) * (count - 1)));
-    });
-
-  return (
-    <GestureDetector gesture={Gesture.Race(pan, tap)}>
-      <View
-        style={styles.track}
-        onLayout={(e) => setTrackW(e.nativeEvent.layout.width)}
-        hitSlop={{ top: 12, bottom: 12 }}
-      >
-        <View style={styles.trackBg} />
-        <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
-        <View style={[styles.thumb, { left: `${progress * 100}%` }]} />
-      </View>
-    </GestureDetector>
-  );
-}
-
-/** Horizontal ordered strip (tap to jump). */
-function StoryStrip({
+function ShortPage({
   story,
-  index,
-  onPick,
+  active,
+  width,
+  height,
 }: {
   story: Story;
-  index: number;
-  onPick: (i: number) => void;
+  active: boolean;
+  width: number;
+  height: number;
 }) {
+  const fps = useVaultStore((s) => s.storyFps);
+  const fit = useVaultStore((s) => s.storyFit);
+  const bump = useVaultStore((s) => s.bump);
+
+  const [built, setBuilt] = useState<{ key: string; uri: string } | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [paused, setPaused] = useState(false);
+
+  const player = useVideoPlayer(null, (p) => {
+    p.loop = true;
+  });
+
+  const wantKey = useMemo(() => `${story.key}-${fps}-${fit}`, [story, fps, fit]);
+  const videoUri = built && built.key === wantKey ? built.uri : null;
+
+  // build lazily when the page is active
+  useEffect(() => {
+    if (!active) return;
+    if (built && built.key === wantKey) return;
+    let alive = true;
+    void (async () => {
+      await Promise.resolve();
+      if (!alive) return;
+      setProgress(0);
+      setFailed(false);
+      try {
+        const uri = await buildStoryVideo(story, {
+          fps,
+          fit,
+          width,
+          height,
+          onProgress: (p) => {
+            if (alive) setProgress(p);
+          },
+        });
+        if (alive) setBuilt({ key: wantKey, uri });
+      } catch (e) {
+        console.warn('story encode failed', e);
+        if (alive) setFailed(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, wantKey, built, story]);
+
+  const togglePin = async () => {
+    const n = story.items.length;
+    // the image currently on screen: playback position maps to image index
+    const idx = Math.min(n - 1, Math.floor((player.currentTime * fps) % n));
+    const target = story.items[idx];
+    const pins = story.pins.includes(target.id)
+      ? story.pins.filter((p: string) => p !== target.id)
+      : [...story.pins, target.id];
+    await setStoryPins(story.key, pins);
+    const { orderCluster } = await import('@/lib/stories');
+    const { getImageEmbeddings } = await import('@/lib/db');
+    const rows = await getImageEmbeddings();
+    const vecs = new Map<string, Float32Array>();
+    for (const r of rows) {
+      if (!r.embedding) continue;
+      vecs.set(
+        r.id,
+        new Float32Array(
+          r.embedding.buffer.slice(
+            r.embedding.byteOffset,
+            r.embedding.byteOffset + r.embedding.byteLength
+          )
+        )
+      );
+    }
+    const reordered = orderCluster(story.items, vecs, pins);
+    const updated: Story = { ...story, pins, items: reordered };
+    useStoriesStore.setState({
+      stories: useStoriesStore.getState().stories.map((s) => (s.key === story.key ? updated : s)),
+    });
+    bump();
+  };
+
+  const onShare = async () => {
+    if (!videoUri) return;
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(videoUri, { mimeType: 'video/mp4', dialogTitle: story.title });
+    }
+  };
+
+  const pinnedNow = story.pins.length > 0;
+
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
-      {story.items.map((item: VaultItem, i: number) => (
-        <Pressable key={item.id} onPress={() => onPick(i)}>
-          <Thumb
-            item={item}
-            radius={8}
-            showDuration={false}
-            style={[
-              styles.stripThumb,
-              i === index && styles.stripThumbOn,
-              story.pins.includes(item.id) && styles.stripThumbPinned,
-            ]}
+    <Pressable style={[styles.page, { width, height }]} onPress={() => setPaused((p) => !p)}>
+      {videoUri ? (
+        <VideoView
+          player={player}
+          contentFit="contain"
+          nativeControls={false}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : (
+        <View style={styles.building}>
+          {failed ? (
+            <>
+              <Ionicons name="alert-circle-outline" size={36} color={colors.danger} />
+              <Text style={styles.hintText}>Could not build this story</Text>
+            </>
+          ) : (
+            <>
+              <Text style={styles.progressText}>
+                {progress > 0 ? `${Math.round(progress * 100)}%` : '…'}
+              </Text>
+              <Text style={styles.hintText}>Building video from originals</Text>
+            </>
+          )}
+        </View>
+      )}
+
+      <View pointerEvents="box-none" style={styles.overlayTop}>
+        <Pressable hitSlop={12} onPress={() => router.back()} style={styles.headerBtn}>
+          <Ionicons name="arrow-back" size={24} color="#fff" />
+        </Pressable>
+        <View style={styles.headerCenter}>
+          <Text numberOfLines={1} style={styles.titleText}>
+            {story.title}
+          </Text>
+          <Text style={styles.subText}>
+            {story.items.length} images · {fps} img/s{pinnedNow ? ' · has reference' : ''}
+          </Text>
+        </View>
+        <Pressable hitSlop={10} onPress={() => void onShare()} style={styles.headerBtn}>
+          <Ionicons
+            name={videoUri ? 'share-social-outline' : 'hourglass-outline'}
+            size={22}
+            color={videoUri ? colors.accent : colors.textMuted}
           />
         </Pressable>
-      ))}
-    </ScrollView>
+      </View>
+
+      <View pointerEvents="box-none" style={styles.overlayBottom}>
+        <Pressable
+          style={[styles.pinBtn, pinnedNow && styles.pinBtnOn]}
+          onPress={() => void togglePin()}
+        >
+          <Ionicons name="pin" size={15} color={pinnedNow ? colors.accent : '#fff'} />
+          <Text style={[styles.pinBtnText, pinnedNow && { color: colors.accent }]}>
+            {pinnedNow ? 'Rebuild without reference' : 'Set this frame as reference'}
+          </Text>
+        </Pressable>
+        {paused && videoUri ? (
+          <View style={styles.playBadge}>
+            <Ionicons name="play" size={26} color="rgba(255,255,255,0.9)" />
+          </View>
+        ) : null}
+      </View>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
+  screen: { flex: 1, backgroundColor: '#000' },
   headerSafe: { backgroundColor: colors.bg },
   header: {
     flexDirection: 'row',
@@ -328,93 +247,66 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.sm,
     gap: spacing.md,
   },
-  headerTitleWrap: { flex: 1 },
   headerTitle: { color: colors.text, fontSize: 20, fontWeight: '700' },
-  headerCount: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-  headerBtn: { width: 34, alignItems: 'center' },
-  player: { flex: 1, backgroundColor: '#000', overflow: 'hidden' },
-  pauseBadge: {
+  headerBtn: { width: 38, alignItems: 'center' },
+  page: { flex: 1, backgroundColor: '#000' },
+  building: {
     position: 'absolute',
-    alignSelf: 'center',
-    bottom: 70,
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  scrubberWrap: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: 14,
-    gap: 4,
-  },
-  track: { height: 28, justifyContent: 'center' },
-  trackBg: {
-    position: 'absolute',
+    top: 0,
     left: 0,
     right: 0,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.25)',
-  },
-  trackFill: {
-    position: 'absolute',
-    left: 0,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.accent,
-  },
-  thumb: {
-    position: 'absolute',
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: '#fff',
-    marginLeft: -7,
-  },
-  scrubberLabel: {
-    color: 'rgba(255,255,255,0.75)',
-    fontSize: 11,
-    textAlign: 'center',
-    fontVariant: ['tabular-nums'],
-  },
-  controls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    gap: spacing.md,
-  },
-  ctlBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  ctlBtnBig: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: colors.surface,
+    bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
+    backgroundColor: '#000',
   },
-  ctlSpacer: { flex: 1 },
+  progressText: { color: colors.accent, fontSize: 28, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  hintText: { color: colors.textMuted, fontSize: 13 },
+  overlayTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: 46,
+    paddingBottom: 8,
+    paddingHorizontal: 12,
+  },
+  headerCenter: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
+  titleText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  subText: { color: 'rgba(255,255,255,0.7)', fontSize: 12, marginTop: 1 },
+  overlayBottom: {
+    position: 'absolute',
+    bottom: 30,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    gap: 12,
+  },
   pinBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    backgroundColor: 'rgba(11,14,19,0.7)',
     borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    borderColor: 'rgba(255,255,255,0.3)',
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
   pinBtnOn: { borderColor: colors.accent, backgroundColor: colors.accentDim },
-  pinBtnText: { color: colors.text, fontSize: 12, fontWeight: '600' },
-  stripWrap: { paddingBottom: spacing.lg },
-  strip: { paddingHorizontal: spacing.md, gap: 6 },
-  stripThumb: { width: 52, height: 52, opacity: 0.55 },
-  stripThumbOn: { opacity: 1, borderWidth: 2, borderColor: colors.accent },
-  stripThumbPinned: { borderWidth: 2, borderColor: colors.ok },
+  pinBtnText: { color: '#fff', fontSize: 12, fontWeight: '600' },
+  playBadge: {
+    position: 'absolute',
+    alignSelf: 'center',
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  hintText: { color: colors.textMuted, fontSize: 13 },
 });

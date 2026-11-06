@@ -6,7 +6,7 @@ import { Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { usePreventScreenCapture } from 'expo-screen-capture';
-import { backfillFrames, ensureVaultDirs, migrateEncryptedFilesToPlain } from '@/lib/vault';
+import { ensureVaultDirs, migrateEncryptedFilesToPlain } from '@/lib/vault';
 import { getDb } from '@/lib/db';
 import { loadPrefs, useVaultStore } from '@/lib/store';
 import { backfillEmbeddings } from '@/lib/embeddings';
@@ -36,11 +36,9 @@ export default function RootLayout() {
 
     // Warm up the similarity index in the background after launch.
     const backfillTimer = setTimeout(() => {
-      void backfillEmbeddings()
-        .then(() => backfillFrames())
-        .then(() => {
-          useVaultStore.getState().bump();
-        });
+      void backfillEmbeddings().then(() => {
+        useVaultStore.getState().bump();
+      });
     }, 2500);
     return () => {
       clearTimeout(backfillTimer);

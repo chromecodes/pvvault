@@ -21,10 +21,9 @@ export type { ImportProgress, ImportSummary };
 export const vaultDir = new Directory(Paths.document, 'pvvault');
 export const vaultFilesDir = new Directory(vaultDir, 'files');
 export const vaultThumbsDir = new Directory(vaultDir, 'thumbs');
-export const vaultFramesDir = new Directory(vaultDir, 'frames');
 
 export function ensureVaultDirs(): void {
-  for (const dir of [vaultDir, vaultFilesDir, vaultThumbsDir, vaultFramesDir]) {
+  for (const dir of [vaultDir, vaultFilesDir, vaultThumbsDir]) {
     if (!dir.exists) {
       dir.create({ intermediates: true, idempotent: true });
     }
@@ -79,18 +78,6 @@ function extFromName(name: string, fallback: string): string {
   const dot = name.lastIndexOf('.');
   const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
   return ext && ext.length <= 5 ? ext : fallback;
-}
-
-/** Mid-res story frame (1080px max side) — decodes ~30ms, sustains video-like playback. */
-async function makeFrameBytes(uri: string): Promise<Uint8Array | null> {
-  try {
-    const context = ImageManipulator.manipulate(uri, { maxWidth: 1080, maxHeight: 1080 });
-    const rendered = await context.renderAsync();
-    const saved = await rendered.saveAsync({ compress: 0.85, format: SaveFormat.JPEG });
-    return new File(saved.uri).bytes();
-  } catch {
-    return null;
-  }
 }
 
 async function makeImageThumbBytes(uri: string): Promise<Uint8Array | null> {
@@ -157,14 +144,6 @@ export async function importFiles(
         thumbPath = `${id}.th.jpg`;
       }
 
-      // Story frame (plain 1080px JPEG) for fluid video-like playback
-      if (file.mediaType === 'image') {
-        const frameBytes = await makeFrameBytes(file.uri);
-        if (frameBytes && frameBytes.length > 0) {
-          const frameFile = new File(vaultFramesDir, `${id}.jpg`);
-          await frameFile.write(frameBytes);
-        }
-      }
 
       const item: VaultItem = {
         id,
@@ -334,39 +313,6 @@ export function thumbFileFor(item: VaultItem): File | null {
   return item.thumb_path ? new File(vaultThumbsDir, item.thumb_path) : null;
 }
 
-/** Story frame (1080px) — only for images; may not exist yet (backfilled). */
-export function frameFileFor(item: VaultItem): File | null {
-  return item.type === 'image' ? new File(vaultFramesDir, `${item.id}.jpg`) : null;
-}
-
-/** Generates 1080px story frames for images that don't have one yet. */
-export async function backfillFrames(onProgress?: (done: number, total: number) => void): Promise<void> {
-  const { getDb } = await import('./db');
-  const db = await getDb();
-  const items = await db.getAllAsync<VaultItem>(
-    "SELECT id, file_path FROM items WHERE type = 'image'"
-  );
-  let done = 0;
-  const total = items.length;
-  for (const item of items) {
-    const frame = frameFileFor(item);
-    if (!frame || frame.exists) continue;
-    const media = new File(vaultFilesDir, item.file_path);
-    if (!media.exists) continue;
-    try {
-      const bytes = await makeFrameBytes(media.uri);
-      if (bytes && bytes.length > 0) await frame.write(bytes);
-    } catch (e) {
-      console.warn('frame backfill failed', item.id, e);
-    }
-    done++;
-    if (done % 5 === 0) {
-      onProgress?.(done, total);
-      await new Promise((r) => setTimeout(r, 0));
-    }
-  }
-  onProgress?.(total, total);
-}
 
 /**
  * One-time migration: vault files created before the plain-storage change are
