@@ -152,6 +152,7 @@ class StoryEncoderModule : Module() {
       if (!state.muxerStarted) {
         throw CodedException("ERR_ENCODE_FAILED", IllegalStateException("no video track produced"))
       }
+      android.util.Log.d("StoryEncoder", "encode complete: $frameIdx frames -> ${outFile.absolutePath}")
       return outFile.absolutePath
     } catch (e: Throwable) {
       android.util.Log.e("StoryEncoder", "encode failed", e)
@@ -247,7 +248,7 @@ class StoryEncoderModule : Module() {
     }
     val buf = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     buf.put(floatArrayOf(x0, y0, x1, y0, x0, y1, x1, y1))
-    buf.position(0)
+    buf.flip() // limit = 8 floats written
     return buf
   }
 
@@ -266,7 +267,7 @@ class StoryEncoderModule : Module() {
     // v0 = top of image in texture space (GLUtils uploads top row first)
     val buf = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     buf.put(floatArrayOf(u0, v1, u1, v1, u0, v0, u1, v0))
-    buf.position(0)
+    buf.flip()
     return buf
   }
 }
@@ -297,7 +298,8 @@ private class EncoderEgl(surface: Surface, width: Int, height: Int) {
     val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
     context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
     check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
-    val surfAttribs = intArrayOf(EGL14.EGL_WIDTH, width, EGL14.EGL_HEIGHT, height, EGL14.EGL_NONE)
+    // window surface takes its size from the Surface — EGL_NONE only
+    val surfAttribs = intArrayOf(EGL14.EGL_NONE)
     eglSurface = EGL14.eglCreateWindowSurface(display, config, surface, surfAttribs, 0)
     check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
     check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent failed" }
@@ -314,14 +316,14 @@ private class EncoderEgl(surface: Surface, width: Int, height: Int) {
   fun swap(): Boolean = EGL14.eglSwapBuffers(display, eglSurface)
 
   fun release() {
+    // NOTE: never eglTerminate the default display — the rest of the app's
+    // rendering shares it (see grafika EglCore.release).
     EGL14.eglMakeCurrent(
       display,
       EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
     )
     EGL14.eglDestroySurface(display, eglSurface)
     EGL14.eglDestroyContext(display, context)
-    EGL14.eglReleaseThread()
-    EGL14.eglTerminate(display)
   }
 
   companion object {
