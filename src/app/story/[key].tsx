@@ -281,12 +281,13 @@ function ShortPage({
     };
   }, []);
 
-  // first build when the page becomes active
+  // first build when the page becomes active (deps intentionally omitted:
+  // rebuilds are manual via the Rebuild button)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!active || built) return;
     const cleanup = build();
     return cleanup;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
   // manual rebuild (Rebuild button bumps buildTick)
