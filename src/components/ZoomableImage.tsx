@@ -8,15 +8,22 @@ import Animated, {
 } from 'react-native-reanimated';
 
 /**
- * Pinch-zoom + double-tap-zoom + pan-when-zoomed image.
+ * Pinch-zoom + double-tap-zoom + pan-when-zoomed image, plus the gallery
+ * signature: vertical drag (when not zoomed) drives swipe-down-to-dismiss.
  * Mount fresh per image (parent should key by item id).
  */
 export function ZoomableImage({
   uri,
   style,
+  onTap,
+  onDismissDrag,
+  onDismissEnd,
 }: {
   uri: string;
   style?: StyleProp<ImageStyle>;
+  onTap?: () => void;
+  onDismissDrag?: (dy: number) => void;
+  onDismissEnd?: (dy: number, vy: number) => void;
 }) {
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
@@ -61,6 +68,18 @@ export function ZoomableImage({
       settle();
     });
 
+  // vertical drag (only when not zoomed) → swipe-down-to-dismiss
+  const dismissPan = Gesture.Pan()
+    .runOnJS(true)
+    .activeOffsetY([-14, 14])
+    .failOffsetX([-18, 18])
+    .onUpdate((e) => {
+      if (scale.value <= 1.05) onDismissDrag?.(e.translationY);
+    })
+    .onEnd((e) => {
+      if (scale.value <= 1.05) onDismissEnd?.(e.translationY, e.velocityY);
+    });
+
   const doubleTap = Gesture.Tap()
     .numberOfTaps(2)
     .onEnd((_e, success) => {
@@ -74,7 +93,19 @@ export function ZoomableImage({
       }
     });
 
-  const gesture = Gesture.Simultaneous(pinch, pan, doubleTap);
+  // single tap (fires only if double-tap failed) → chrome toggle
+  const singleTap = Gesture.Tap()
+    .runOnJS(true)
+    .onEnd((_e, success) => {
+      if (success) onTap?.();
+    });
+
+  const gesture = Gesture.Simultaneous(
+    pinch,
+    pan,
+    dismissPan,
+    Gesture.Exclusive(doubleTap, singleTap)
+  );
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [

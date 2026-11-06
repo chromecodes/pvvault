@@ -91,6 +91,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
+  const [pendingMoveIds, setPendingMoveIds] = useState<string[] | null>(null);
   const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
   const { width: winWidth } = useWindowDimensions();
 
@@ -223,13 +224,21 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   };
 
   const onMoveToFolder = (folderId: string | null) => {
-    if (selected.size === 0) return;
+    const ids = pendingMoveIds ?? [...selected];
+    if (ids.length === 0) return;
     void (async () => {
-      await moveItemsToFolder([...selected], folderId);
+      await moveItemsToFolder(ids, folderId);
       bump();
+      if (pendingMoveIds) setViewerIndex(null);
+      setPendingMoveIds(null);
       setSelectMode(false);
       setSelected(new Set());
     })();
+  };
+
+  const onMoveRequest = (item: VaultItem) => {
+    setPendingMoveIds([item.id]);
+    setShowFolderPicker(true);
   };
 
   const onItemPress = (item: VaultItem) => {
@@ -591,11 +600,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </Pressable>
       </Modal>
 
-      {/* Folder picker (move) */}
-      {showFolderPicker && (
-        <FolderPickerModal currentFolderId={null} onClose={() => setShowFolderPicker(false)} onPick={onMoveToFolder} />
-      )}
-
       {/* Import progress overlay */}
       <ImportProgressOverlay visible={importing} progress={progress} />
 
@@ -606,6 +610,21 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
           index={viewerIndex}
           onClose={() => setViewerIndex(null)}
           onUseAsSource={(item) => void applyAsSource(item)}
+          onMoveRequest={onMoveRequest}
+        />
+      )}
+
+      {/* Folder picker (move) — after viewer so it stacks on top */}
+      {showFolderPicker && (
+        <FolderPickerModal
+          currentFolderId={pendingMoveIds && pendingMoveIds.length === 1 && viewerIndex !== null
+            ? (displayItems.find((i) => i.id === pendingMoveIds[0])?.folder_id ?? null)
+            : null}
+          onClose={() => {
+            setShowFolderPicker(false);
+            setPendingMoveIds(null);
+          }}
+          onPick={onMoveToFolder}
         />
       )}
     </View>
