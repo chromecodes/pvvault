@@ -21,6 +21,14 @@ export default function StoriesScreen() {
     void rebuild(storyThreshold);
   }, [dataVersion, storyThreshold, rebuild]);
 
+  // TEMP PROBE: auto-open first story
+  useEffect(() => {
+    if (stories.length > 0 && !building) {
+      console.log(`[probe] auto-open ${stories[0].key} (${stories[0].items.length} imgs)`);
+      router.push(`/story/${stories[0].key}`);
+    }
+  }, [stories, building]);
+
   return (
     <View style={styles.screen}>
       <SafeAreaView edges={['top']} style={styles.headerSafe}>

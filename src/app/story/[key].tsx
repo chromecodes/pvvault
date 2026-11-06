@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { useEvent } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { setStoryPins } from '@/lib/db';
@@ -90,12 +91,17 @@ function ShortPage({
   const player = useVideoPlayer(null, (p) => {
     p.loop = true;
   });
+  const playerStatus = useEvent(player, 'statusChange', { status: player.status, error: undefined });
+  useEffect(() => {
+    console.log(`[probe] player status: ${playerStatus.status}`, playerStatus.error ? String(playerStatus.error) : '');
+  }, [playerStatus.status, playerStatus.error]);
 
   const wantKey = useMemo(() => `${story.key}-${fps}-${fit}`, [story, fps, fit]);
   const videoUri = built && built.key === wantKey ? built.uri : null;
 
   // build lazily when the page is active
   useEffect(() => {
+    console.log(`[probe] build effect: active=${active} wantKey=${wantKey} built=${built?.key ?? 'none'}`);
     if (!active) return;
     if (built && built.key === wantKey) return;
     let alive = true;

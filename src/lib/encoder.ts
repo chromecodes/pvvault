@@ -58,6 +58,7 @@ export async function buildStoryVideo(story: Story, opts: StoryVideoOpts): Promi
       return f.exists ? { uri: f.uri, frames: framesPerImage } : null;
     })
     .filter((f): f is { uri: string; frames: number } => f !== null);
+  console.log(`[probe] buildStoryVideo key=${key} frames=${frames.length}/${story.items.length} fpi=${framesPerImage} outFps=${outFps} cached=${out.exists ? out.size : 0}`);
   if (frames.length < 2) throw new Error('Not enough images in this story');
 
   const sub = opts.onProgress
@@ -68,8 +69,8 @@ export async function buildStoryVideo(story: Story, opts: StoryVideoOpts): Promi
   try {
     await Native.encodeStoryAsync({
       frames,
-      width: opts.width,
-      height: opts.height,
+      width: capped.width,
+      height: capped.height,
       fps: outFps,
       fit: opts.fit,
       key,
