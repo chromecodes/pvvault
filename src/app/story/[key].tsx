@@ -7,10 +7,11 @@ import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { useEvent } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
-import { setStoryPins } from '@/lib/db';
-import { buildStoryVideo } from '@/lib/encoder';
+
+import { buildStoryVideo, storyImageDurationSec, storyVideoKey } from '@/lib/encoder';
+import { TimelineRibbon } from '@/components/TimelineRibbon';
 import { colors, spacing } from '@/lib/theme';
-import type { Story } from '@/lib/types';
+import type { Story, VaultItem } from '@/lib/types';
 
 /**
  * Shorts-style player: vertical swipe between stories. Each page plays the
@@ -81,18 +82,23 @@ function ShortPage({
 }) {
   const fps = useVaultStore((s) => s.storyFps);
   const fit = useVaultStore((s) => s.storyFit);
-  const bump = useVaultStore((s) => s.bump);
 
   const [built, setBuilt] = useState<{ key: string; uri: string } | null>(null);
   const [progress, setProgress] = useState(0);
   const [failed, setFailed] = useState(false);
   const [paused, setPaused] = useState(false);
   const playerRef = useRef<VideoPlayer | null>(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
   const handlePlayerCreated = useCallback((pl: VideoPlayer | null) => {
     playerRef.current = pl;
   }, []);
+  const handleIndexChange = useCallback((i: number) => setCurrentIndex(i), []);
 
-  const wantKey = useMemo(() => `${story.key}-${fps}-${fit}`, [story, fps, fit]);
+  const imgDur = useMemo(() => storyImageDurationSec(fps), [fps]);
+  const wantKey = useMemo(
+    () => storyVideoKey(story, { fps, fit, width, height }),
+    [story, fps, fit, width, height]
+  );
   const videoUri = built && built.key === wantKey ? built.uri : null;
 
   // build lazily when the page is active
@@ -128,47 +134,35 @@ function ShortPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, wantKey, built, story]);
 
-  const togglePin = async () => {
-    const n = story.items.length;
-    // the image currently on screen: playback position maps to image index
-    const p = playerRef.current;
-    const pos = p ? p.currentTime : 0;
-    const idx = Math.min(n - 1, Math.floor((pos * fps) % n));
-    const target = story.items[idx];
-    const pins = story.pins.includes(target.id)
-      ? story.pins.filter((p: string) => p !== target.id)
-      : [...story.pins, target.id];
-    await setStoryPins(story.key, pins);
-    const { orderCluster } = await import('@/lib/stories');
-    const { getImageEmbeddings } = await import('@/lib/db');
-    const rows = await getImageEmbeddings();
-    const vecs = new Map<string, Float32Array>();
-    for (const r of rows) {
-      if (!r.embedding) continue;
-      vecs.set(
-        r.id,
-        new Float32Array(
-          r.embedding.buffer.slice(
-            r.embedding.byteOffset,
-            r.embedding.byteOffset + r.embedding.byteLength
-          )
-        )
-      );
-    }
-    const reordered = orderCluster(story.items, vecs, pins);
-    const updated: Story = { ...story, pins, items: reordered };
-    useStoriesStore.setState({
-      stories: useStoriesStore.getState().stories.map((s) => (s.key === story.key ? updated : s)),
-    });
-    bump();
-  };
-
   const onShare = async () => {
     if (!videoUri) return;
     if (await Sharing.isAvailableAsync()) {
       await Sharing.shareAsync(videoUri, { mimeType: 'video/mp4', dialogTitle: story.title });
     }
   };
+
+  const seekToIndex = useCallback(
+    (i: number) => {
+      const pl = playerRef.current;
+      const n = story.items.length;
+      if (!pl || n === 0) return;
+      pl.currentTime = ((((i % n) + n) % n) * imgDur) + 0.001;
+      setPaused(false);
+      void pl.play();
+    },
+    [story.items.length, imgDur]
+  );
+
+  const onReorder = useCallback(
+    (items: VaultItem[]) => {
+      useStoriesStore.setState({
+        stories: useStoriesStore.getState().stories.map((s) =>
+          s.key === story.key ? { ...s, items } : s
+        ),
+      });
+    },
+    [story.key]
+  );
 
   const pinnedNow = story.pins.length > 0;
 
@@ -182,6 +176,8 @@ function ShortPage({
           paused={paused}
           onPlayerCreated={handlePlayerCreated}
           onTap={() => setPaused((pv) => !pv)}
+          fps={fps}
+          onIndexChange={handleIndexChange}
         />
       ) : (
         <View style={styles.building}>
@@ -223,21 +219,22 @@ function ShortPage({
       </View>
 
       <View pointerEvents="box-none" style={styles.overlayBottom}>
-        <Pressable
-          style={[styles.pinBtn, pinnedNow && styles.pinBtnOn]}
-          onPress={() => void togglePin()}
-        >
-          <Ionicons name="pin" size={15} color={pinnedNow ? colors.accent : '#fff'} />
-          <Text style={[styles.pinBtnText, pinnedNow && { color: colors.accent }]}>
-            {pinnedNow ? 'Rebuild without reference' : 'Set this frame as reference'}
-          </Text>
-        </Pressable>
         {paused && videoUri ? (
           <View style={styles.playBadge}>
             <Ionicons name="play" size={26} color="rgba(255,255,255,0.9)" />
           </View>
         ) : null}
       </View>
+
+      {/* Timeline ribbon toolbar: tap = jump · hold+drag = reorder · pin mode = references */}
+      <TimelineRibbon
+        story={story}
+        currentIndex={Math.min(currentIndex, story.items.length - 1)}
+        playing={!paused && !!videoUri}
+        fps={fps}
+        onSeekIndex={seekToIndex}
+        onReorder={onReorder}
+      />
     </View>
   );
 }
@@ -249,17 +246,22 @@ function StoryVideo({
   paused,
   onTap,
   onPlayerCreated,
+  fps,
+  onIndexChange,
 }: {
   uri: string;
   active: boolean;
   paused: boolean;
   onTap: () => void;
   onPlayerCreated: (p: VideoPlayer | null) => void;
+  fps: number;
+  onIndexChange: (i: number) => void;
 }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
   });
   const playerStatus = useEvent(player, 'statusChange', { status: player.status, error: undefined });
+  const imgDur = storyImageDurationSec(fps);
 
   useEffect(() => {
     onPlayerCreated(player);
@@ -277,6 +279,15 @@ function StoryVideo({
     }
     void player.play();
   }, [active, paused, player]);
+
+  // which story image is on screen right now (drives the timeline highlight)
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (playerStatus.status !== 'readyToPlay') return;
+      onIndexChange(Math.floor(player.currentTime / imgDur));
+    }, 350);
+    return () => clearInterval(t);
+  }, [player, playerStatus.status, imgDur, onIndexChange]);
 
   return (
     <Pressable style={StyleSheet.absoluteFill} onPress={onTap}>

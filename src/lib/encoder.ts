@@ -29,7 +29,15 @@ export interface StoryVideoOpts {
 
 const outDir = new Directory(Paths.cache, 'stories');
 
-function storyVideoKey(story: Story, opts: StoryVideoOpts): string {
+/** Duration each image occupies in the encoded video (seconds). */
+export function storyImageDurationSec(fps: number): number {
+  const outFps = fps <= 30 ? 30 : 60;
+  const framesPerImage = Math.max(1, Math.round(outFps / fps));
+  return framesPerImage / outFps;
+}
+
+/** Stable video cache key: story order + speed + fit (order-aware => reorders re-encode). */
+export function storyVideoKey(story: Story, opts: StoryVideoOpts): string {
   const hash = QuickCrypto.createHash('sha1');
   hash.update(
     Buffer.from(
