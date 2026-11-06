@@ -248,6 +248,9 @@ function ShortPage({
   );
   const videoUri = built && built.key === wantKey ? built.uri : null;
 
+  const onBuiltRef = useRef(onBuilt);
+  onBuiltRef.current = onBuilt;
+
   const build = useCallback(() => {
     const s = storyRef.current;
     const f = fpsRef.current;
@@ -269,7 +272,7 @@ function ShortPage({
           },
         });
         const videoKey = storyVideoKey(s, { fps: f, fit: fitMode, width: 1080, height: 1920 });
-        onBuilt(s.key, videoKey);
+        onBuiltRef.current(s.key, videoKey);
         if (alive) setBuilt({ key: videoKey, uri });
       } catch (e) {
         console.warn('story encode failed', e);
@@ -283,12 +286,12 @@ function ShortPage({
 
   // first build when the page becomes active (deps intentionally omitted:
   // rebuilds are manual via the Rebuild button)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!active || built) return;
     const cleanup = build();
     return cleanup;
-  }, [active]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, build]);
 
   // manual rebuild (Rebuild button bumps buildTick)
   const lastTick = useRef(buildTick);
