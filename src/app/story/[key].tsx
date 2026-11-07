@@ -191,7 +191,7 @@ export default function StoryScreen() {
           <TimelineRibbon
             story={activeStory}
             currentIndex={currentIndex}
-                onSeekIndex={seekToIndex}
+            onSeekIndex={seekToIndex}
             onReorder={(items) => handleReorder(activeStory.key, items)}
           />
         </View>
