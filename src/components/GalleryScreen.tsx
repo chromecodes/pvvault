@@ -279,8 +279,18 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   };
 
   const onItemPress = (item: VaultItem) => {
-    if (selectMode) toggleSelected(item.id);
-    else {
+    if (selectMode) {
+      const idx = displayItems.findIndex((i) => i.id === item.id);
+      if (idx < 0) return;
+      const a = Math.min(dragAnchorRef.current, idx);
+      const b = Math.max(dragAnchorRef.current, idx);
+      const newSet = new Set<string>();
+      for (let i = a; i <= b; i++) {
+        const it = displayItems[i];
+        if (it) newSet.add(it.id);
+      }
+      setSelected(newSet);
+    } else {
       const idx = displayItems.findIndex((i) => i.id === item.id);
       if (idx >= 0) setViewerIndex(idx);
     }
