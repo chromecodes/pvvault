@@ -1,6 +1,6 @@
 import QuickCrypto from 'react-native-quick-crypto';
 import { Buffer } from 'buffer';
-import { getDb, getImageEmbeddings, getStoryPins } from './db';
+import { getDb, getImageEmbeddings, getStoryPins, getSavedStoryOrder } from './db';
 import type { Story, VaultItem } from './types';
 
 export type { Story };
@@ -167,7 +167,18 @@ export async function buildStories(threshold: number): Promise<Story[]> {
     if (members.length < 2) continue;
     const key = storyKeyOf(members.map((m) => m.id));
     const pins = (await getStoryPins(key)).filter((p) => members.some((m) => m.id === p));
-    const ordered = orderCluster(members, vecs, pins);
+
+    // a manually reordered sequence (if saved) is authoritative
+    const saved = await getSavedStoryOrder(key);
+    let ordered: VaultItem[] | null = null;
+    if (saved && saved.length === members.length) {
+      const byId = new Map(members.map((m) => [m.id, m]));
+      if (saved.every((id) => byId.has(id))) {
+        ordered = saved.map((id) => byId.get(id)!);
+      }
+    }
+    if (!ordered) ordered = orderCluster(members, vecs, pins);
+
     stories.push({ key, title: `Story ${index}`, items: ordered, pins });
     index++;
   }

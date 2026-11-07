@@ -9,6 +9,7 @@ import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { buildStoryVideo, storyImageDurationSec, storyVideoKey } from '@/lib/encoder';
+import { saveStoryOrder } from '@/lib/db';
 import { colors, spacing } from '@/lib/theme';
 import { TimelineRibbon } from '@/components/TimelineRibbon';
 import type { Story, VaultItem } from '@/lib/types';
@@ -28,7 +29,6 @@ export default function StoryScreen() {
   const building = useStoriesStore((s) => s.building);
   const fps = useVaultStore((s) => s.storyFps);
   const fit = useVaultStore((s) => s.storyFit);
-  const bump = useVaultStore((s) => s.bump);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(8, insets.bottom);
@@ -63,9 +63,11 @@ export default function StoryScreen() {
     [activeKey]
   );
 
+  const lastSeekRef = useRef(0);
   const handleTimeChange = useCallback(
     (storyKey: string, t: number, d: number) => {
       if (storyKey !== activeKey) return;
+      if (Date.now() - lastSeekRef.current < 700) return; // let seeks stick (async player)
       setActiveTime(t);
       if (d > 0) setActiveDuration(d);
     },
@@ -74,6 +76,7 @@ export default function StoryScreen() {
 
   const handleReorder = useCallback(
     (storyKey: string, items: VaultItem[]) => {
+      void saveStoryOrder(storyKey, items.map((i) => i.id));
       useStoriesStore.setState({
         stories: useStoriesStore.getState().stories.map((s) =>
           s.key === storyKey ? { ...s, items } : s
@@ -90,8 +93,10 @@ export default function StoryScreen() {
   const seek = (t: number) => {
     const p = activePlayerRef.current;
     if (!p) return;
-    p.currentTime = Math.max(0, t);
-    setActiveTime(Math.max(0, t));
+    const v = Math.max(0, t);
+    p.currentTime = v;
+    lastSeekRef.current = Date.now();
+    setActiveTime(v);
   };
 
   const seekToIndex = (i: number) => {
@@ -181,10 +186,7 @@ export default function StoryScreen() {
             loop={loop}
             onToggleLoop={toggleLoop}
             needsRebuild={needsRebuild}
-            onRebuild={() => {
-              setBuildTick((t) => t + 1);
-              bump();
-            }}
+            onRebuild={() => setBuildTick((t) => t + 1)}
             onSeek={seek}
             disabled={!activePlayerRef.current}
           />

@@ -9,7 +9,7 @@ import type { Folder, MediaType, SortDir, SortField, VaultItem } from './types';
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -103,6 +103,15 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
         item_id TEXT NOT NULL,
         pos INTEGER NOT NULL,
         PRIMARY KEY (key, item_id)
+      );
+    `);
+  }
+  if (current < 6) {
+    // manually reordered story sequences (key = sorted-member hash, stable)
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS story_orders (
+        key TEXT PRIMARY KEY NOT NULL,
+        order_json TEXT NOT NULL
       );
     `);
   }
@@ -375,4 +384,29 @@ export async function setStoryPins(key: string, itemIds: string[]): Promise<void
       ]);
     }
   });
+}
+
+// ---------- story manual orders ----------
+
+export async function getSavedStoryOrder(key: string): Promise<string[] | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ order_json: string }>(
+    'SELECT order_json FROM story_orders WHERE key = ?',
+    [key]
+  );
+  if (!row) return null;
+  try {
+    const ids = JSON.parse(row.order_json);
+    return Array.isArray(ids) ? ids : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStoryOrder(key: string, ids: string[]): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'INSERT INTO story_orders (key, order_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET order_json = excluded.order_json',
+    [key, JSON.stringify(ids)]
+  );
 }
