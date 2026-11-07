@@ -40,7 +40,7 @@ export default function StoryScreen() {
   const [loop, setLoop] = useState(true);
   const [buildTick, setBuildTick] = useState(0);
   const [builtKeys, setBuiltKeys] = useState<Record<string, string>>({});
-  const activePlayerRef = useRef<VideoPlayer | null>(null);
+  const playersRef = useRef(new Map<string, VideoPlayer>());
 
   const initialIndex = Math.max(
     0,
@@ -56,12 +56,10 @@ export default function StoryScreen() {
     ? Math.min(activeStory.items.length - 1, Math.floor(activeTime / imgDur))
     : 0;
 
-  const handlePlayerCreated = useCallback(
-    (storyKey: string, p: VideoPlayer | null) => {
-      if (storyKey === activeKey) activePlayerRef.current = p;
-    },
-    [activeKey]
-  );
+  const handlePlayerCreated = useCallback((storyKey: string, p: VideoPlayer | null) => {
+    if (p) playersRef.current.set(storyKey, p);
+    else playersRef.current.delete(storyKey);
+  }, []);
 
   const lastSeekRef = useRef(0);
   const handleTimeChange = useCallback(
@@ -91,7 +89,7 @@ export default function StoryScreen() {
   }, []);
 
   const seek = (t: number) => {
-    const p = activePlayerRef.current;
+    const p = activeKey ? playersRef.current.get(activeKey) : undefined;
     if (!p) return;
     const v = Math.max(0, t);
     p.currentTime = v;
@@ -108,7 +106,8 @@ export default function StoryScreen() {
   const toggleLoop = () => {
     const next = !loop;
     setLoop(next);
-    if (activePlayerRef.current) activePlayerRef.current.loop = next;
+    const p = activeKey ? playersRef.current.get(activeKey) : undefined;
+    if (p) p.loop = next;
   };
 
   // staged changes? (video key differs from the built one)
@@ -166,7 +165,6 @@ export default function StoryScreen() {
           const top = viewableItems.find((v) => v.isViewable);
           if (top) {
             setActiveKey(top.item.key);
-            activePlayerRef.current = null;
             setActiveTime(0);
             setActiveDuration(0);
           }
@@ -188,7 +186,7 @@ export default function StoryScreen() {
             needsRebuild={needsRebuild}
             onRebuild={() => setBuildTick((t) => t + 1)}
             onSeek={seek}
-            disabled={!activePlayerRef.current}
+            disabled={!activeStory || !playersRef.current.get(activeStory.key)}
           />
           <TimelineRibbon
             story={activeStory}
