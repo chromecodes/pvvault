@@ -1,11 +1,12 @@
 /*
  * Timeline ribbon built on react-native-draggable-flatlist:
  * - tap a thumb: seek the video there (or toggle reference in pin mode)
- * - hold a thumb: lift & drag to reorder (built-in autoscroll at the edges)
- * - 📌 pin mode: taps toggle reference-frame markers (persisted)
+ * - hold a thumb: lift & drag to reorder
+ * - hovering at the screen edge: autoscroll ACCELERATES the longer you hold
+ *   (custom loop — the lib's built-in autoscroll doesn't fire in horizontal mode)
  */
-import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View, type FlatList } from 'react-native';
 import DraggableFlatList, {
   type DragEndParams,
   type RenderItemParams,
@@ -17,7 +18,7 @@ import { useStoriesStore } from '@/lib/store';
 import { colors, spacing } from '@/lib/theme';
 import type { Story, VaultItem } from '@/lib/types';
 
-const THUMB_W = 72;
+const SLOT = 78; // thumb 72 + gap 6
 const THUMB_H = 88;
 
 interface Props {
@@ -31,13 +32,70 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
   const [pinMode, setPinMode] = useState(false);
   const pinCount = story.pins.length;
 
+  const listRef = useRef<FlatList<VaultItem> | null>(null);
+  const containerWRef = useRef(0);
+  const scrollXRef = useRef(0);
+  const hoverIdxRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const edgeStartRef = useRef<number | null>(null);
+
+  const maxOffset = story.items.length * SLOT - containerWRef.current;
+
+  const stopAutoscroll = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    edgeStartRef.current = null;
+  };
+
+  const startAutoscroll = () => {
+    stopAutoscroll();
+    timerRef.current = setInterval(() => {
+      if (story.items.length < 3 || containerWRef.current <= 0) return;
+      const visStart = Math.floor(scrollXRef.current / SLOT);
+      const visCount = Math.ceil(containerWRef.current / SLOT);
+      const hover = hoverIdxRef.current;
+
+      let dir = 0;
+      if (hover <= visStart) dir = -1;
+      else if (hover >= visStart + visCount - 1) dir = 1;
+      if (dir === 0) {
+        edgeStartRef.current = null;
+        return;
+      }
+
+      // accelerate: the longer the hold at the edge, the faster it scrolls
+      const now = Date.now();
+      if (edgeStartRef.current == null) edgeStartRef.current = now;
+      const hold = now - edgeStartRef.current;
+      const speed = Math.min(30, 5 + hold / 25); // px per tick, capped
+
+      const offset = Math.max(
+        0,
+        Math.min(story.items.length * SLOT - containerWRef.current, scrollXRef.current + dir * speed)
+      );
+      scrollXRef.current = offset;
+      listRef.current?.scrollToOffset({ offset, animated: false });
+    }, 16);
+  };
+
   const onDragEnd = useCallback(
     ({ data, from, to }: DragEndParams<VaultItem>) => {
+      stopAutoscroll();
       if (from === to) return;
       const changed = data.some((it, i) => it.id !== story.items[i]?.id);
       if (changed) onReorder(data);
     },
     [story.items, onReorder]
+  );
+
+  const onDragBegin = useCallback(
+    (index: number) => {
+      hoverIdxRef.current = index;
+      startAutoscroll();
+    },
+    [startAutoscroll]
   );
 
   const togglePin = (item: VaultItem) => {
@@ -62,7 +120,12 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
         onLongPress={drag}
         disabled={isActive}
         onPress={() => (pinMode ? togglePin(item) : onSeekIndex(idx))}
-        style={[styles.thumbBtn, isActive && styles.dragging, isCurrent && styles.thumbCurrent, pinned && styles.thumbPinned]}
+        style={[
+          styles.thumbBtn,
+          isActive && styles.dragging,
+          isCurrent && styles.thumbCurrent,
+          pinned && styles.thumbPinned,
+        ]}
       >
         <Thumb item={item} radius={6} showDuration={false} style={{ width: '100%', height: '100%' }} />
         {pinned && (
@@ -96,18 +159,34 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
             {pinMode ? 'Pin mode ON' : `References${pinCount > 0 ? ` (${pinCount})` : ''}`}
           </Text>
         </Pressable>
-        <Text style={styles.headerHint}>hold & drag to reorder · tap to jump</Text>
+        <Text style={styles.headerHint}>hold & drag to reorder · hover edge to scroll</Text>
       </View>
-      <DraggableFlatList
-        horizontal
-        data={story.items}
-        keyExtractor={(item) => item.id}
-        renderItem={renderItem}
-        onDragEnd={onDragEnd}
-        containerStyle={{ height: THUMB_H + 12 }}
-        contentContainerStyle={{ paddingHorizontal: spacing.md }}
-        showsHorizontalScrollIndicator={false}
-      />
+      <View
+        style={styles.listWrap}
+        onLayout={(e) => {
+          containerWRef.current = e.nativeEvent.layout.width;
+        }}
+      >
+        <DraggableFlatList
+          ref={listRef as never}
+          horizontal
+          data={story.items}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          onDragBegin={onDragBegin}
+          onDragEnd={onDragEnd}
+          onPlaceholderIndexChange={(idx: number) => {
+            hoverIdxRef.current = idx;
+          }}
+          onScrollOffsetChange={(offset) => {
+            scrollXRef.current = offset;
+          }}
+          autoscrollSpeed={0}
+          containerStyle={{ height: THUMB_H + 12 }}
+          contentContainerStyle={{ paddingHorizontal: spacing.md }}
+          showsHorizontalScrollIndicator={false}
+        />
+      </View>
     </View>
   );
 }
@@ -141,9 +220,10 @@ const styles = StyleSheet.create({
   },
   pinModeChipOn: { borderColor: colors.accent, backgroundColor: colors.accentDim },
   pinModeText: { color: colors.textMuted, fontSize: 10, fontWeight: '600' },
+  listWrap: { overflow: 'hidden' },
   thumbBtn: {
-    width: THUMB_W,
-    height: THUMB_H,
+    width: 72,
+    height: 88,
     marginRight: 6,
     borderRadius: 6,
     overflow: 'hidden',
