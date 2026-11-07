@@ -80,12 +80,15 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
 
   const onDragEnd = useCallback(
     ({ data, from, to }: DragEndParams<VaultItem>) => {
-      stopAutoscroll();
-      if (from === to) return;
+      if (from === to) {
+        stopAutoscroll();
+        return;
+      }
       const changed = data.some((it, i) => it.id !== story.items[i]?.id);
       if (changed) onReorder(data);
+      stopAutoscroll();
     },
-    [story.items, onReorder]
+    [story.items, onReorder, stopAutoscroll]
   );
 
   const onDragBegin = useCallback(
