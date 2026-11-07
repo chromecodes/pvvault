@@ -5,7 +5,7 @@
  * - hovering at the screen edge: autoscroll ACCELERATES the longer you hold
  *   (custom loop — the lib's built-in autoscroll doesn't fire in horizontal mode)
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type FlatList } from 'react-native';
 import DraggableFlatList, {
   type DragEndParams,
@@ -39,17 +39,15 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const edgeStartRef = useRef<number | null>(null);
 
-  const maxOffset = story.items.length * SLOT - containerWRef.current;
-
-  const stopAutoscroll = () => {
+  const stopAutoscroll = useCallback(() => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
     edgeStartRef.current = null;
-  };
+  }, []);
 
-  const startAutoscroll = () => {
+  const startAutoscroll = useCallback(() => {
     stopAutoscroll();
     timerRef.current = setInterval(() => {
       if (story.items.length < 3 || containerWRef.current <= 0) return;
@@ -78,7 +76,7 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
       scrollXRef.current = offset;
       listRef.current?.scrollToOffset({ offset, animated: false });
     }, 16);
-  };
+  }, [stopAutoscroll, story.items.length]);
 
   const onDragEnd = useCallback(
     ({ data, from, to }: DragEndParams<VaultItem>) => {
