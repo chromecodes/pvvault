@@ -11,7 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
+import { ScrollView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from './Thumb';
 import { ViewerModal } from './ViewerModal';
@@ -92,9 +92,9 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
-  const scrollYRef = useRef(0);
-  const dragAnchorRef = useRef(0);
   const lastHoverRef = useRef(-1);
+  const dragAnchorRef = useRef(0);
+  const scrollYRef = useRef(0);
   const listPageYRef = useRef(0);
   const slotWRef = useRef(0);
   const rowHRef = useRef(0);
@@ -336,13 +336,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   );
   // Pinch to resize grid density (zoom in => fewer, larger cells).
   // runOnJS(true): the callback calls JS store actions — must not be workletized.
-  const pinch = Gesture.Pinch()
-    .runOnJS(true)
-    .onEnd((e) => {
-      if (!isGrid) return;
-      if (e.scale > 1.15) setColumns(columns - 1);
-      else if (e.scale < 0.87) setColumns(columns + 1);
-    });
 
   const tileWidth = Math.max(40, (winWidth - 16) / columns - 4);
   const clampRatio = (r: number) => Math.max(0.45, Math.min(2.4, r));
