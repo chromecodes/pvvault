@@ -105,6 +105,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const isGrid = viewMode === 'grid';
+  const dragSelectSupported = isGrid && gridStyle !== 'masonry';
 
   // Month filter first, then similarity ordering
   const baseItems = useMemo(
@@ -268,11 +269,23 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   };
 
   const onItemLongPress = (item: VaultItem) => {
+    const idx = displayItems.findIndex((i) => i.id === item.id);
+    if (idx < 0) return;
+    const wasSelected = selected.has(item.id);
+    const md: 'add' | 'remove' = wasSelected ? 'remove' : 'add';
     if (!selectMode) {
       setSelectMode(true);
-      setSelected(new Set([item.id]));
-    } else {
-      toggleSelected(item.id);
+      setSelected(new Set(md === 'add' ? [item.id] : []));
+    } else if (md === 'add' && !wasSelected) {
+      setSelected((prev) => new Set([...prev, item.id]));
+    }
+    if (dragSelectSupported) {
+      dragAnchorRef.current = idx;
+      dragModeRef.current = md;
+      dragArmedRef.current = true;
+      activatedRef.current = false;
+      lastHoverRef.current = idx;
+      setScrollEnabled(false);
     }
   };
 
@@ -532,7 +545,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       ) : null}
 
       {/* Content */}
-      <GestureDetector gesture={Gesture.Simultaneous(selectPan, pinch)}>
+      <GestureDetector gesture={selectPan}>
         <View style={styles.listWrap}>
           <FlashList
             scrollEnabled={scrollEnabled}

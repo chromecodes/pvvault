@@ -1,15 +1,10 @@
 /*
  * eslint-disable react-hooks/refs -- refs here are only touched inside gesture
- * callbacks and event handlers, never during render; the compiler lint cannot
- * see the call context through the gesture-builder chain.
+ * callbacks and event handlers, never during render.
  */
 /* eslint-disable react-hooks/refs */
 import { useCallback, useRef } from 'react';
-import {
-  Gesture,
-  type GestureUpdateEvent,
-  type PanGestureHandlerEventPayload,
-} from 'react-native-gesture-handler';
+import { Gesture } from 'react-native-gesture-handler';
 import type { VaultItem } from '@/lib/types';
 
 export interface DragSelectionParams {
@@ -26,12 +21,10 @@ export interface DragSelectionParams {
   contentPaddingTop: number;
   /** live scroll offset ref (updated from onScroll) */
   scrollYRef: React.MutableRefObject<number>;
-  /** screen Y below which edge auto-scroll scrolls up */
+  /** screen Y below which edge auto-scroll scrolls down */
   edgeTopY: number;
-  /** screen Y above which edge auto-scroll scrolls down */
   edgeBottomY: number;
   setScrollEnabled: (v: boolean) => void;
-  /** long-press on an item: arm the drag at this index */
   onArm: (index: number, mode: 'add' | 'remove') => void;
   /** finger covered an index range — apply the anchor's mode */
   onRange: (from: number, to: number, mode: 'add' | 'remove') => void;
@@ -42,13 +35,13 @@ export interface DragSelectionParams {
 }
 
 /**
- * PC-style drag selection for uniform grids:
- * long-press an item → keep the finger down → slide across cells → every cell
- * in the covered range is selected (or deselected if the anchor was selected).
+ * PC-style drag selection for uniform grids.
+ * Long-press arms the drag (scroll disabled); Pan tracks the finger and
+ * selects every cell in the covered range. No manual activation needed —
+ * the pan activates naturally since the scroll view is disabled when armed.
  */
 export function useDragSelection(p: DragSelectionParams) {
   const armed = useRef(false);
-  const activated = useRef(false);
   const anchor = useRef(0);
   const mode = useRef<'add' | 'remove'>('add');
   const lastHover = useRef(-1);
@@ -57,7 +50,6 @@ export function useDragSelection(p: DragSelectionParams) {
 
   const disarm = () => {
     armed.current = false;
-    activated.current = false;
     lastHover.current = -1;
     p.setScrollEnabled(true);
     p.onEnd();
@@ -70,17 +62,13 @@ export function useDragSelection(p: DragSelectionParams) {
   };
 
   const pan = Gesture.Pan()
-    .runOnJS(true)
-    .manualActivation(true)
-    .onTouchesMove((_e, sm) => {
-      if (armed.current && !activated.current) sm.activate();
-    })
-    .onUpdate(
-      (e: GestureUpdateEvent<PanGestureHandlerEventPayload>) => {
+    .minDistance(10)
+    .onUpdate((e) => {
       if (!armed.current) return;
       const contentX = anchorContent.current.x + e.translationX;
       const contentY =
-        anchorContent.current.y + e.translationY +
+        anchorContent.current.y +
+        e.translationY +
         (scrollAtArm.current - p.scrollYRef.current);
       const col = Math.floor(contentX / p.slotW);
       const row = Math.floor(contentY / p.slotH);
@@ -90,14 +78,12 @@ export function useDragSelection(p: DragSelectionParams) {
       if (idx === lastHover.current || idx < 0) return;
       lastHover.current = idx;
       applyTo(idx);
-      // edge auto-scroll (applies while the finger moves near the edges)
       if (e.absoluteY < p.edgeTopY) p.edgeScroll(-16);
       else if (e.absoluteY > p.edgeBottomY) p.edgeScroll(16);
     })
     .onEnd(() => disarm())
     .onFinalize(() => disarm());
 
-  /** Call from the item's onLongPress: arms the drag at this item's slot. */
   const arm = useCallback(
     (index: number, selectMode: 'add' | 'remove') => {
       anchor.current = index;
@@ -111,7 +97,6 @@ export function useDragSelection(p: DragSelectionParams) {
       };
       scrollAtArm.current = p.scrollYRef.current;
       armed.current = true;
-      activated.current = false;
       p.setScrollEnabled(false);
     },
     [p]
