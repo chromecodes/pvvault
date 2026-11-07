@@ -198,7 +198,12 @@ export function TimelineRibbon({
                       onPress={() => (pinMode ? togglePin(item) : onSeekIndex(i))}
                       style={[styles.thumbBtn, isCurrent && styles.thumbCurrent, pinned && styles.thumbPinned]}
                     >
-                      <Thumb item={item} radius={6} showDuration={false} />
+                      <Thumb
+                        item={item}
+                        radius={6}
+                        showDuration={false}
+                        style={{ width: '100%', height: '100%' }}
+                      />
                       {pinned && (
                         <View style={styles.pinBadge}>
                           <Ionicons name="pin" size={11} color={colors.accent} />
