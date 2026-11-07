@@ -226,7 +226,7 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
             onScroll={scrollHandler}
             contentContainerStyle={styles.trackContent}
           >
-            <View style={{ width: order.length * SLOT, flexDirection: 'row' }}>
+            <View style={{ width: order.length * SLOT, height: 88, flexDirection: 'row' }}>
               {order.map((item, i) => (
                 <RibbonThumb
                   key={item.id}
