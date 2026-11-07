@@ -91,17 +91,13 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
-  const [scrollEnabled, setScrollEnabled] = useState(true);
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
   const scrollYRef = useRef(0);
   const dragAnchorRef = useRef(0);
+  const lastHoverRef = useRef(-1);
   const listPageYRef = useRef(0);
   const slotWRef = useRef(0);
   const rowHRef = useRef(0);
-  const dragModeRef = useRef<'add' | 'remove'>('add');
-  const dragArmedRef = useRef(false);
-  const activatedRef = useRef(false);
-  const lastHoverRef = useRef(-1);
   const [pendingMoveIds, setPendingMoveIds] = useState<string[] | null>(null);
   const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
   const { width: winWidth, height: winHeight } = useWindowDimensions();
@@ -300,14 +296,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       setSelected(new Set(md === 'add' ? [item.id] : []));
     } else if (md === 'add' && !wasSelected) {
       setSelected((prev) => new Set([...prev, item.id]));
-    }
-    if (dragSelectSupported) {
-      dragAnchorRef.current = idx;
-      dragModeRef.current = md;
-      dragArmedRef.current = true;
-      activatedRef.current = false;
-      lastHoverRef.current = idx;
-      setScrollEnabled(false);
     }
   };
 
@@ -569,21 +557,18 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             const b = Math.max(dragAnchorRef.current, idx);
             applyRange(a, b, d.mode);
           }
-          if (pageY < 140) flashRef.current?.scrollToOffset({ offset: Math.max(0, scrollYRef.current - 16), animated: false });
-          else if (pageY > winHeight - 200) flashRef.current?.scrollToOffset({ offset: scrollYRef.current + 16, animated: false });
         }}
         onResponderRelease={() => {
           selDragRef.current = null;
-          setScrollEnabled(true);
         }}
       >
         <View style={styles.listWrap}>
           <FlashList
-            onLayout={(e) => {
-              listPageYRef.current = e.nativeEvent.layout.y;
-            }}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
+            }}
+            onLayout={(e) => {
+              listPageYRef.current = e.nativeEvent.layout.y;
             }}
             ref={flashRef}
             key={`${viewMode}-${gridStyle}-${columns}`}
