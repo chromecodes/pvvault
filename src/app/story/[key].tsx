@@ -370,6 +370,8 @@ function ShortPage({
         </View>
       )}
 
+      {/* tap layer for pause/play — under the overlays so header buttons stay tappable */}
+      <Pressable style={StyleSheet.absoluteFill} onPress={onTogglePause} />
       <View pointerEvents="box-none" style={styles.overlayTop}>
         <Pressable hitSlop={12} onPress={() => router.back()} style={styles.headerBtn}>
           <Ionicons name="arrow-back" size={24} color="#fff" />
@@ -395,8 +397,6 @@ function ShortPage({
           <Ionicons name="play" size={26} color="rgba(255,255,255,0.9)" />
         </View>
       ) : null}
-      {/* tap layer for pause/play */}
-      <Pressable style={StyleSheet.absoluteFill} onPress={onTogglePause} />
     </View>
   );
 }
@@ -519,7 +519,10 @@ const styles = StyleSheet.create({
   subText: { color: 'rgba(255,255,255,0.7)', fontSize: 12, marginTop: 1 },
   playBadge: {
     position: 'absolute',
-    alignSelf: 'center',
+    top: '50%',
+    left: '50%',
+    marginLeft: -30,
+    marginTop: -30,
     width: 60,
     height: 60,
     borderRadius: 30,
