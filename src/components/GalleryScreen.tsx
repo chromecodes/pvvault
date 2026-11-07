@@ -11,7 +11,6 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import { useDragSelection } from '@/hooks/useDragSelection';
 import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from './Thumb';
@@ -96,6 +95,9 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
   const scrollYRef = useRef(0);
   const dragAnchorRef = useRef(0);
+  const listPageYRef = useRef(0);
+  const slotWRef = useRef(0);
+  const rowHRef = useRef(0);
   const dragModeRef = useRef<'add' | 'remove'>('add');
   const dragArmedRef = useRef(false);
   const activatedRef = useRef(false);
@@ -106,6 +108,16 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
 
   const isGrid = viewMode === 'grid';
   const dragSelectSupported = isGrid && gridStyle !== 'masonry';
+
+  useEffect(() => {
+    slotWRef.current = Math.max(40, (winWidth - 16) / columns);
+    const baseH = gridStyle === 'portrait'
+      ? (slotWRef.current * 4) / 3
+      : gridStyle === 'landscape'
+        ? (slotWRef.current * 3) / 4
+        : slotWRef.current;
+    rowHRef.current = baseH + 4;
+  }, [winWidth, columns, gridStyle]);
 
   // Month filter first, then similarity ordering
   const baseItems = useMemo(
@@ -314,33 +326,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     },
     []
   );
-  const { pan: selectPan } = useDragSelection({
-    itemsRef: displayItemsRef,
-    columns,
-    slotW: Math.max(40, (winWidth - 16) / columns),
-    slotH:
-      gridStyle === 'portrait'
-        ? ((winWidth - 16) / columns) * (4 / 3) + 4
-        : gridStyle === 'landscape'
-          ? ((winWidth - 16) / columns) * (3 / 4) + 4
-          : (winWidth - 16) / columns + 4,
-    contentPaddingX: 10,
-    contentPaddingTop: 10,
-    scrollYRef,
-    edgeTopY: 140,
-    edgeBottomY: winHeight - 150,
-    setScrollEnabled,
-    onArm: () => {},
-    onRange: applyRange,
-    onEnd: () => {},
-    edgeScroll: (dy) => {
-      flashRef.current?.scrollToOffset({
-        offset: Math.max(0, scrollYRef.current + dy),
-        animated: false,
-      });
-    },
-  });
-
   // Pinch to resize grid density (zoom in => fewer, larger cells).
   // runOnJS(true): the callback calls JS store actions — must not be workletized.
   const pinch = Gesture.Pinch()
@@ -544,10 +529,36 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </Pressable>
       ) : null}
 
-      {/* Content */}
-      <GestureDetector gesture={selectPan}>
+      {/* Content — drag-select via RN responder capture on the parent */}
+      <View
+        onMoveShouldSetResponderCapture={() => dragArmedRef.current}
+        onResponderMove={(e) => {
+          if (!dragArmedRef.current) return;
+          const { pageX, pageY } = e.nativeEvent;
+          const contentX = pageX - 10;
+          const contentY = pageY - listPageYRef.current + scrollYRef.current - 10;
+          const col = Math.max(0, Math.min(columns - 1, Math.floor(contentX / slotWRef.current)));
+          const row = Math.max(0, Math.floor(contentY / rowHRef.current));
+          const idx = Math.min(displayItems.length - 1, row * columns + col);
+          if (idx !== lastHoverRef.current) {
+            lastHoverRef.current = idx;
+            const a = Math.min(dragAnchorRef.current, idx);
+            const b = Math.max(dragAnchorRef.current, idx);
+            applyRange(a, b, dragModeRef.current);
+          }
+          if (pageY < 140) flashRef.current?.scrollToOffset({ offset: Math.max(0, scrollYRef.current - 16), animated: false });
+          else if (pageY > winHeight - 200) flashRef.current?.scrollToOffset({ offset: scrollYRef.current + 16, animated: false });
+        }}
+        onResponderRelease={() => {
+          dragArmedRef.current = false;
+          setScrollEnabled(true);
+        }}
+      >
         <View style={styles.listWrap}>
           <FlashList
+            onLayout={(e) => {
+              listPageYRef.current = e.nativeEvent.layout.y;
+            }}
             scrollEnabled={scrollEnabled}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
@@ -580,7 +591,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             }
           />
         </View>
-      </GestureDetector>
+      </View>
 
       {/* Sort + view options menu */}
       <Modal
