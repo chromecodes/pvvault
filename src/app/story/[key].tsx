@@ -241,12 +241,13 @@ function ShortPage({
   const [built, setBuilt] = useState<{ key: string; uri: string } | null>(null);
   const [progress, setProgress] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [buildingNow, setBuildingNow] = useState(false);
 
   const wantKey = useMemo(
     () => storyVideoKey(story, { fps, fit, width: 1080, height: 1920 }),
     [story, fps, fit]
   );
-  const videoUri = built && built.key === wantKey ? built.uri : null;
+  const videoUri = built?.uri ?? null; // keeps playing the previous cut while a rebuild is staged/running
 
   const onBuiltRef = useRef(onBuilt);
   onBuiltRef.current = onBuilt;
@@ -259,6 +260,7 @@ function ShortPage({
     void (async () => {
       await Promise.resolve();
       if (!alive) return;
+      setBuildingNow(true);
       setProgress(0);
       setFailed(false);
       try {
@@ -277,6 +279,8 @@ function ShortPage({
       } catch (e) {
         console.warn('story encode failed', e);
         if (alive) setFailed(true);
+      } finally {
+        if (alive) setBuildingNow(false);
       }
     })();
     return () => {
@@ -346,12 +350,21 @@ function ShortPage({
   return (
     <View style={[styles.page, { width, height: pageHeight }]}>
       {videoUri ? (
-        <VideoView
-          player={player}
-          contentFit="contain"
-          nativeControls={false}
-          style={StyleSheet.absoluteFill}
-        />
+        <>
+          <VideoView
+            player={player}
+            contentFit="contain"
+            nativeControls={false}
+            style={StyleSheet.absoluteFill}
+          />
+          {buildingNow && (
+            <View style={styles.buildChip}>
+              <Text style={styles.buildChipText}>
+                {progress > 0 ? `Rebuilding… ${Math.round(progress * 100)}%` : 'Rebuilding…'}
+              </Text>
+            </View>
+          )}
+        </>
       ) : (
         <View style={styles.building}>
           {failed ? (
@@ -581,5 +594,17 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   rebuildText: { color: colors.accent, fontSize: 11, fontWeight: '700' },
+  buildChip: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 12,
+    backgroundColor: 'rgba(11,14,19,0.8)',
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  buildChipText: { color: colors.accent, fontSize: 11, fontWeight: '700' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });
