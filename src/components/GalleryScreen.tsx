@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -10,7 +10,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { FlashList } from '@shopify/flash-list';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
+import { useDragSelection } from '@/hooks/useDragSelection';
 import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from './Thumb';
@@ -91,9 +92,17 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
+  const flashRef = useRef<FlashListRef<VaultItem>>(null);
+  const scrollYRef = useRef(0);
+  const dragAnchorRef = useRef(0);
+  const dragModeRef = useRef<'add' | 'remove'>('add');
+  const dragArmedRef = useRef(false);
+  const activatedRef = useRef(false);
+  const lastHoverRef = useRef(-1);
   const [pendingMoveIds, setPendingMoveIds] = useState<string[] | null>(null);
   const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
-  const { width: winWidth } = useWindowDimensions();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const isGrid = viewMode === 'grid';
 
@@ -132,6 +141,15 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     const rest = baseItems.filter((i) => !orderMap.has(i.id) && i.id !== simSourceId);
     return [...source, ...ranked, ...rest];
   }, [baseItems, sim, simSourceId, simActive]);
+
+  const displayItemsRef = useRef(displayItems);
+  useEffect(() => {
+    displayItemsRef.current = displayItems;
+  }, [displayItems]);
+
+  useEffect(() => {
+    displayItemsRef.current = displayItems;
+  }, [displayItems]);
 
   // Instagram-highlights-style month groups (covers = newest item of the month)
   const monthGroups = useMemo(() => {
@@ -266,6 +284,49 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       return next;
     });
   };
+
+  // PC-style drag selection (uniform grids, select mode only)
+  const applyRange = useCallback(
+    (a: number, b: number, md: 'add' | 'remove') => {
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (let i = a; i <= b; i++) {
+          const it = displayItemsRef.current[i];
+          if (!it) continue;
+          if (md === 'add') next.add(it.id);
+          else next.delete(it.id);
+        }
+        return next;
+      });
+    },
+    []
+  );
+  const { pan: selectPan } = useDragSelection({
+    itemsRef: displayItemsRef,
+    columns,
+    slotW: Math.max(40, (winWidth - 16) / columns),
+    slotH:
+      gridStyle === 'portrait'
+        ? ((winWidth - 16) / columns) * (4 / 3) + 4
+        : gridStyle === 'landscape'
+          ? ((winWidth - 16) / columns) * (3 / 4) + 4
+          : (winWidth - 16) / columns + 4,
+    contentPaddingX: 10,
+    contentPaddingTop: 10,
+    scrollYRef,
+    edgeTopY: 140,
+    edgeBottomY: winHeight - 150,
+    setScrollEnabled,
+    onArm: () => {},
+    onRange: applyRange,
+    onEnd: () => {},
+    edgeScroll: (dy) => {
+      flashRef.current?.scrollToOffset({
+        offset: Math.max(0, scrollYRef.current + dy),
+        animated: false,
+      });
+    },
+  });
 
   // Pinch to resize grid density (zoom in => fewer, larger cells).
   // runOnJS(true): the callback calls JS store actions — must not be workletized.
@@ -471,9 +532,14 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       ) : null}
 
       {/* Content */}
-      <GestureDetector gesture={pinch}>
+      <GestureDetector gesture={Gesture.Simultaneous(selectPan, pinch)}>
         <View style={styles.listWrap}>
           <FlashList
+            scrollEnabled={scrollEnabled}
+            onScroll={(e) => {
+              scrollYRef.current = e.nativeEvent.contentOffset.y;
+            }}
+            ref={flashRef}
             key={`${viewMode}-${gridStyle}-${columns}`}
             data={displayItems}
             numColumns={viewMode === 'grid' ? columns : 1}
