@@ -6,7 +6,7 @@
  * gesture-builder chain.
  */
 /* eslint-disable react-hooks/refs, react-hooks/immutability */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import {
@@ -52,12 +52,6 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
   const [scrollEnabled, setScrollEnabled] = useState(true);
 
   const pinCount = story.pins.length;
-
-  const origIdxById = useMemo(() => {
-    const m = new Map<string, number>();
-    order.forEach((it, i) => m.set(it.id, i));
-    return m;
-  }, [order]);
 
   const curOrderRef = useRef<VaultItem[]>([]);
   const scrollRef = useAnimatedRef<Animated.ScrollView>();
@@ -290,7 +284,8 @@ const RibbonThumb = ({
 
   useEffect(() => {
     grabLocal.value = grabSV.value;
-  }, [grabSV, isDragged]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- snapshot at drag start
+  }, [isDragged]);
 
   useEffect(() => {
     if (!isDragged) shift.value = withTiming((curIdx - origIdx) * SLOT, { duration: 140 });
