@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/refs -- player/refs are only accessed in callbacks and effects */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
@@ -30,6 +30,8 @@ export default function StoryScreen() {
   const fit = useVaultStore((s) => s.storyFit);
   const bump = useVaultStore((s) => s.bump);
   const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(8, insets.bottom);
 
   const [activeKey, setActiveKey] = useState<string | null>(key);
   const [activeTime, setActiveTime] = useState(0);
@@ -96,7 +98,6 @@ export default function StoryScreen() {
     if (!activeStory) return;
     const n = activeStory.items.length;
     seek(((((i % n) + n) % n) * imgDur) + 0.001);
-    setPaused(false);
   };
 
   const toggleLoop = () => {
@@ -129,7 +130,7 @@ export default function StoryScreen() {
     );
   }
 
-  const pageHeight = Math.max(200, height - FIXED_BOTTOM);
+  const pageHeight = Math.max(200, height - FIXED_BOTTOM - bottomPad);
 
   return (
     <View style={styles.screen}>
@@ -173,7 +174,7 @@ export default function StoryScreen() {
 
       {/* Fixed bottom toolbar: scrubber + timeline ribbon */}
       {activeStory && (
-        <View style={styles.fixedBottom}>
+        <View style={[styles.fixedBottom, { paddingBottom: bottomPad }]}>
           <ScrubberRow
             position={activeTime}
             duration={activeDuration > 0 ? activeDuration : activeStory.items.length * imgDur}
