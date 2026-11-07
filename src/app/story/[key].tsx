@@ -244,10 +244,6 @@ function ShortPage({
   const [failed, setFailed] = useState(false);
   const [buildingNow, setBuildingNow] = useState(false);
 
-  const wantKey = useMemo(
-    () => storyVideoKey(story, { fps, fit, width: 1080, height: 1920 }),
-    [story, fps, fit]
-  );
   const videoUri = built?.uri ?? null; // keeps playing the previous cut while a rebuild is staged/running
 
   const onBuiltRef = useRef(onBuilt);
