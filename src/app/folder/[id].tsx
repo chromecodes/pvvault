@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useWindowDimensions } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Thumb } from '@/components/Thumb';
+import { useDragSelection } from '@/hooks/useDragSelection';
+import { FlashListRef } from '@shopify/flash-list';
 import { ViewerModal } from '@/components/ViewerModal';
 import { FolderPickerModal } from '@/components/FolderPickerModal';
 import { ImportProgressOverlay } from '@/components/ImportProgressOverlay';
@@ -32,6 +35,7 @@ export default function FolderScreen() {
 
   const dataVersion = useVaultStore((s) => s.dataVersion);
   const bump = useVaultStore((s) => s.bump);
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const [folder, setFolder] = useState<Folder | null>(null);
   const [subfolders, setSubfolders] = useState<Folder[]>([]);
@@ -45,6 +49,16 @@ export default function FolderScreen() {
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
+  const flashRef = useRef<FlashListRef<VaultItem>>(null);
+  const scrollYRef = useRef(0);
+  const dragAnchorRef = useRef(0);
+  const dragModeRef = useRef<'add' | 'remove'>('add');
+  const dragArmedRef = useRef(false);
+  const activatedRef = useRef(false);
+  const lastHoverRef = useRef(-1);
+  const displayItemsRef = useRef(items);
+  const itemsRef = useRef(items);
 
   useEffect(() => {
     let alive = true;
@@ -65,6 +79,10 @@ export default function FolderScreen() {
       alive = false;
     };
   }, [folderId, dataVersion]);
+
+  useEffect(() => {
+    displayItemsRef.current = items;
+  }, [items]);
 
   const toggleSelected = (itemId: string) => {
     setSelected((prev) => {
@@ -173,6 +191,43 @@ export default function FolderScreen() {
       if (idx >= 0) setViewerIndex(idx);
     }
   };
+
+  const applyRange = useCallback(
+    (a: number, b: number, md: 'add' | 'remove') => {
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (let i = a; i <= b; i++) {
+          const it = items[i];
+          if (!it) continue;
+          if (md === 'add') next.add(it.id);
+          else next.delete(it.id);
+        }
+        return next;
+      });
+    },
+    [items]
+  );
+  const { pan: selectPan } = useDragSelection({
+    itemsRef: itemsRef,
+    columns: 3,
+    slotW: Math.max(40, (winWidth - 24) / 3),
+    slotH: Math.max(40, (winWidth - 24) / 3) + 4,
+    contentPaddingX: 14,
+    contentPaddingTop: 0,
+    scrollYRef,
+    edgeTopY: 140,
+    edgeBottomY: winHeight - 150,
+    setScrollEnabled,
+    onArm: () => {},
+    onRange: applyRange,
+    onEnd: () => {},
+    edgeScroll: (dy) => {
+      flashRef.current?.scrollToOffset({
+        offset: Math.max(0, scrollYRef.current + dy),
+        animated: false,
+      });
+    },
+  });
 
   const renderItem = ({ item }: { item: VaultItem }) => (
     <Pressable
