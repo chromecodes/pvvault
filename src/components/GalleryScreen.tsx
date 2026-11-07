@@ -582,7 +582,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             onLayout={(e) => {
               listPageYRef.current = e.nativeEvent.layout.y;
             }}
-            scrollEnabled={false}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
             }}
