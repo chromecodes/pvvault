@@ -156,6 +156,16 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   }, [baseItems, sim, simSourceId, simActive]);
 
   const displayItemsRef = useRef(displayItems);
+  const selDragRef = useRef<{ startX: number; startY: number; mode: 'add' | 'remove'; moved: boolean } | null>(null);
+
+  const itemAtPoint = useCallback((pageX: number, pageY: number): number => {
+    const contentX = pageX - 10;
+    const contentY = pageY - listPageYRef.current + scrollYRef.current - 10;
+    const col = Math.max(0, Math.min(columns - 1, Math.floor(contentX / slotWRef.current)));
+    const row = Math.max(0, Math.floor(contentY / rowHRef.current));
+    const idx = row * columns + col;
+    return idx < displayItemsRef.current.length ? idx : -1;
+  }, [columns]);
   useEffect(() => {
     displayItemsRef.current = displayItems;
   }, [displayItems]);
@@ -529,12 +539,25 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </Pressable>
       ) : null}
 
-      {/* Content — drag-select via RN responder capture on the parent */}
+      {/* Content — when select mode is on, the parent captures ALL touches so
+          the user can drag-select or tap-select without the FlashList competing */}
       <View
-        onMoveShouldSetResponderCapture={() => dragArmedRef.current}
-        onResponderMove={(e) => {
-          if (!dragArmedRef.current) return;
+        style={{ flex: 1 }}
+        onStartShouldSetResponderCapture={() => selectMode}
+        onMoveShouldSetResponderCapture={() => selectMode}
+        onResponderGrant={(e) => {
           const { pageX, pageY } = e.nativeEvent;
+          const idx = itemAtPoint(pageX, pageY);
+          const md: 'add' | 'remove' = idx >= 0 && displayItems[idx] && selected.has(displayItems[idx].id) ? 'remove' : 'add';
+          selDragRef.current = { startX: pageX, startY: pageY, mode: md, moved: false };
+          if (idx >= 0) applyRange(idx, idx, md);
+        }}
+        onResponderMove={(e) => {
+          const d = selDragRef.current;
+          if (!d) return;
+          const { pageX, pageY } = e.nativeEvent;
+          if (!d.moved && Math.abs(pageX - d.startX) < 12 && Math.abs(pageY - d.startY) < 12) return;
+          d.moved = true;
           const contentX = pageX - 10;
           const contentY = pageY - listPageYRef.current + scrollYRef.current - 10;
           const col = Math.max(0, Math.min(columns - 1, Math.floor(contentX / slotWRef.current)));
@@ -544,13 +567,13 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             lastHoverRef.current = idx;
             const a = Math.min(dragAnchorRef.current, idx);
             const b = Math.max(dragAnchorRef.current, idx);
-            applyRange(a, b, dragModeRef.current);
+            applyRange(a, b, d.mode);
           }
           if (pageY < 140) flashRef.current?.scrollToOffset({ offset: Math.max(0, scrollYRef.current - 16), animated: false });
           else if (pageY > winHeight - 200) flashRef.current?.scrollToOffset({ offset: scrollYRef.current + 16, animated: false });
         }}
         onResponderRelease={() => {
-          dragArmedRef.current = false;
+          selDragRef.current = null;
           setScrollEnabled(true);
         }}
       >
@@ -559,7 +582,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             onLayout={(e) => {
               listPageYRef.current = e.nativeEvent.layout.y;
             }}
-            scrollEnabled={scrollEnabled}
+            scrollEnabled={false}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
             }}
