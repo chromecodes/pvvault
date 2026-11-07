@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View , useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useWindowDimensions } from 'react-native';
-import { FlashList } from '@shopify/flash-list';
+import { FlashList , FlashListRef } from '@shopify/flash-list';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Thumb } from '@/components/Thumb';
 import { useDragSelection } from '@/hooks/useDragSelection';
-import { FlashListRef } from '@shopify/flash-list';
 import { ViewerModal } from '@/components/ViewerModal';
 import { FolderPickerModal } from '@/components/FolderPickerModal';
 import { ImportProgressOverlay } from '@/components/ImportProgressOverlay';
