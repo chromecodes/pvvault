@@ -104,6 +104,11 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
 
   const isGrid = viewMode === 'grid';
   const dragSelectSupported = isGrid && gridStyle !== 'masonry';
+  const [selDragActive, setSelDragActive] = useState(false);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
+  const selAnchorRef = useRef(-1);
+  const selModeRef = useRef<'add' | 'remove'>('add');
+  const selLastIdxRef = useRef(-1);
 
   useEffect(() => {
     slotWRef.current = Math.max(40, (winWidth - 16) / columns);
@@ -280,16 +285,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
 
   const onItemPress = (item: VaultItem) => {
     if (selectMode) {
-      const idx = displayItems.findIndex((i) => i.id === item.id);
-      if (idx < 0) return;
-      const a = Math.min(dragAnchorRef.current, idx);
-      const b = Math.max(dragAnchorRef.current, idx);
-      const newSet = new Set<string>();
-      for (let i = a; i <= b; i++) {
-        const it = displayItems[i];
-        if (it) newSet.add(it.id);
-      }
-      setSelected(newSet);
+      toggleSelected(item.id);
     } else {
       const idx = displayItems.findIndex((i) => i.id === item.id);
       if (idx >= 0) setViewerIndex(idx);
@@ -299,14 +295,13 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const onItemLongPress = (item: VaultItem) => {
     const idx = displayItems.findIndex((i) => i.id === item.id);
     if (idx < 0) return;
-    const wasSelected = selected.has(item.id);
-    const md: 'add' | 'remove' = wasSelected ? 'remove' : 'add';
-    if (!selectMode) {
-      setSelectMode(true);
-      setSelected(new Set(md === 'add' ? [item.id] : []));
-    } else if (md === 'add' && !wasSelected) {
-      setSelected((prev) => new Set([...prev, item.id]));
-    }
+    if (!selectMode) setSelectMode(true);
+    selAnchorRef.current = idx;
+    selModeRef.current = selected.has(item.id) ? 'remove' : 'add';
+    selLastIdxRef.current = idx;
+    setSelected((prev) => new Set([...prev, item.id]));
+    setScrollEnabled(false);
+    setSelDragActive(true);
   };
 
   const toggleSelected = (id: string) => {
@@ -713,6 +708,7 @@ const styles = StyleSheet.create({
   headerBtn: { width: 34, alignItems: 'center' },
   listWrap: { flex: 1 },
   listContent: { paddingHorizontal: spacing.sm, paddingBottom: 32 },
+  selOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100 },
   filterChip: {
     flexDirection: 'row',
     alignItems: 'center',
