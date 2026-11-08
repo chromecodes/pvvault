@@ -16,7 +16,9 @@ export type { Story };
  * subjects, objects, texture and style, so clusters read as scenes/moments.
  */
 
-const MAX_CLUSTER_INPUT = 1000; // pairwise O(n²) guard — optimize with ANN later
+const MAX_CLUSTER_INPUT = 1000;
+/** Cosine similarity cut-off for pinned reference frames (0.9 = very similar) */
+export const PIN_SIMILARITY = 0.9; // pairwise O(n²) guard — optimize with ANN later
 
 function storyKeyOf(memberIds: string[]): string {
   const hash = QuickCrypto.createHash('sha1');
@@ -74,7 +76,9 @@ function mostCentral(
   return bestId;
 }
 
-/** Greedy NN-chain: pins first (in order), then walk to the closest unplaced image. */
+/** Greedy NN-chain: pins first (in order), then walk to the closest unplaced image.
+ *  When a pin exists, only images with >= 0.9 cosine similarity to the pinned
+ *  image are included in the story (the pin defines the visual anchor). */
 export function orderCluster(
   members: VaultItem[],
   vecs: Map<string, Float32Array>,
@@ -90,23 +94,49 @@ export function orderCluster(
     remaining.delete(id);
   };
 
+  // If pins exist, filter members to only those >= PIN_SIMILARITY of any pin
+  let pool = members;
+  if (pins.length > 0) {
+    const pinVecs = pins.map((p) => vecs.get(p)).filter(Boolean) as Float32Array[];
+    pool = members.filter((m) => {
+      if (pins.includes(m.id)) return true; // always keep pinned items
+      const v = vecs.get(m.id);
+      if (!v) return false;
+      return pinVecs.some((pv) => dot(pv, v) >= PIN_SIMILARITY);
+    });
+  }
+
+  const poolIds = new Set(pool.map((m) => m.id));
+  const poolMap = new Map(pool.map((m) => [m.id, m]));
+
   for (const p of pins) place(p);
-  if (result.length === 0) place(mostCentral(remaining, vecs));
+  if (result.length === 0) place(mostCentral(poolMap, vecs));
 
   while (remaining.size > 0) {
+    // Only consider items still in the pool
     const last = result[result.length - 1];
     const lastVec = vecs.get(last.id)!;
     let bestId = '';
     let bestSim = -Infinity;
     for (const [id] of remaining) {
+      if (!poolIds.has(id)) continue;
       const s = dot(lastVec, vecs.get(id)!);
       if (s > bestSim) {
         bestSim = s;
         bestId = id;
       }
     }
-    // Chain broken (nothing meaningfully similar) — jump to the most central leftover.
-    place(bestSim < 0.3 ? mostCentral(remaining, vecs) : bestId);
+    if (bestId === '' || bestSim < 0.3) {
+      // Try most central from pool
+      const central = mostCentral(poolMap, vecs);
+      if (central && remaining.has(central)) {
+        place(central);
+      } else {
+        break; // nothing left in pool
+      }
+    } else {
+      place(bestId);
+    }
   }
   return result;
 }
