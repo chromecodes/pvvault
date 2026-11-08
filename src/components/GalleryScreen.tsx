@@ -102,7 +102,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
 
   const isGrid = viewMode === 'grid';
   const [selDragActive, setSelDragActive] = useState(false);
-  const [scrollEnabled, setScrollEnabled] = useState(true);
   const selAnchorRef = useRef(-1);
   const selModeRef = useRef<'add' | 'remove'>('add');
   const selLastIdxRef = useRef(-1);
@@ -555,7 +554,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
           }}
           onTouchEnd={() => {
             setSelDragActive(false);
-            setScrollEnabled(true);
           }}
         >
           <View style={{ flex: 1 }} />
