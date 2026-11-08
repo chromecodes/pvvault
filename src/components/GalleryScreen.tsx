@@ -102,6 +102,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
 
   const isGrid = viewMode === 'grid';
   const [selDragActive, setSelDragActive] = useState(false);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
   const selAnchorRef = useRef(-1);
   const selModeRef = useRef<'add' | 'remove'>('add');
   const selLastIdxRef = useRef(-1);
@@ -520,9 +521,51 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </Pressable>
       ) : null}
 
+      {/* Selection drag overlay — captures ALL touches when active, preventing scroll */}
+      {selDragActive && (
+        <View
+          style={styles.selOverlay}
+          onStartShouldSetResponder={() => true}
+          onMoveShouldSetResponder={() => true}
+          onTouchMove={(e) => {
+            const { pageX, pageY } = e.nativeEvent;
+            const contentX = pageX - 10;
+            const contentY = pageY - listPageYRef.current + scrollYRef.current - 10;
+            const col = Math.max(0, Math.min(columns - 1, Math.floor(contentX / slotWRef.current)));
+            const row = Math.max(0, Math.floor(contentY / rowHRef.current));
+            const idx = Math.min(displayItems.length - 1, row * columns + col);
+            if (idx === selLastIdxRef.current || idx < 0) return;
+            selLastIdxRef.current = idx;
+            const a = Math.min(selAnchorRef.current, idx);
+            const b = Math.max(selAnchorRef.current, idx);
+            const md = selModeRef.current;
+            setSelected((prev) => {
+              const next = new Set(prev);
+              for (let i = a; i <= b; i++) {
+                const it = displayItems[i];
+                if (!it) continue;
+                if (md === 'add') next.add(it.id);
+                else next.delete(it.id);
+              }
+              return next;
+            });
+            // edge auto-scroll
+            if (pageY < 140) flashRef.current?.scrollToOffset({ offset: Math.max(0, scrollYRef.current - 18), animated: false });
+            else if (pageY > winHeight - 200) flashRef.current?.scrollToOffset({ offset: scrollYRef.current + 18, animated: false });
+          }}
+          onTouchEnd={() => {
+            setSelDragActive(false);
+            setScrollEnabled(true);
+          }}
+        >
+          <View style={{ flex: 1 }} />
+        </View>
+      )}
+
       {/* Content */}
       <View style={styles.listWrap}>
           <FlashList
+            scrollEnabled={!selDragActive}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
             }}
