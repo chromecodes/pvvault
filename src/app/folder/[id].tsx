@@ -34,11 +34,23 @@ export default function FolderScreen() {
   const dataVersion = useVaultStore((s) => s.dataVersion);
   const bump = useVaultStore((s) => s.bump);
   const { width: winWidth, height: winHeight } = useWindowDimensions();
+  const [selDragActive, setSelDragActive] = useState(false);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
+  const flashRef = useRef<FlashListRef<VaultItem>>(null);
+  const scrollYRef = useRef(0);
+  const listPageYRef = useRef(0);
+  const slotWRef = useRef(0);
+  const rowHRef = useRef(0);
+  const selAnchorRef = useRef(-1);
+  const selModeRef = useRef<'add' | 'remove'>('add');
+  const selLastIdxRef = useRef(-1);
 
   const [folder, setFolder] = useState<Folder | null>(null);
   const [subfolders, setSubfolders] = useState<Folder[]>([]);
   const [subCounts, setSubCounts] = useState<Map<string, number>>(new Map());
   const [items, setItems] = useState<VaultItem[]>([]);
+  const displayItemsRef = useRef(items);
+  const itemsRef = useRef(items);
 
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -47,16 +59,6 @@ export default function FolderScreen() {
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
-  const [scrollEnabled, setScrollEnabled] = useState(true);
-  const flashRef = useRef<FlashListRef<VaultItem>>(null);
-  const scrollYRef = useRef(0);
-  const dragAnchorRef = useRef(0);
-  const dragModeRef = useRef<'add' | 'remove'>('add');
-  const dragArmedRef = useRef(false);
-  const activatedRef = useRef(false);
-  const lastHoverRef = useRef(-1);
-  const displayItemsRef = useRef(items);
-  const itemsRef = useRef(items);
 
   useEffect(() => {
     let alive = true;
@@ -80,7 +82,22 @@ export default function FolderScreen() {
 
   useEffect(() => {
     displayItemsRef.current = items;
+    itemsRef.current = items;
   }, [items]);
+
+  useEffect(() => {
+    slotWRef.current = Math.max(40, (winWidth - 24) / 3);
+    rowHRef.current = Math.max(40, (winWidth - 24) / 3) + 4;
+  }, [winWidth]);
+
+  const indexFromPoint = useCallback((pageX: number, pageY: number): number => {
+    const contentX = pageX - 14;
+    const contentY = pageY - listPageYRef.current + scrollYRef.current;
+    const col = Math.max(0, Math.min(2, Math.floor(contentX / slotWRef.current)));
+    const row = Math.max(0, Math.floor(contentY / rowHRef.current));
+    const idx = row * 3 + col;
+    return idx < itemsRef.current.length ? idx : -1;
+  }, [itemsRef]);
 
   const toggleSelected = (itemId: string) => {
     setSelected((prev) => {
@@ -356,6 +373,40 @@ export default function FolderScreen() {
         }
       />
 
+      {/* Selection drag overlay */}
+      {selDragActive && items.length > 0 && (
+        <View
+          style={styles.selOverlay}
+          onTouchMove={(e) => {
+            const { pageX, pageY } = e.nativeEvent;
+            const idx = indexFromPoint(pageX, pageY);
+            if (idx === selLastIdxRef.current || idx < 0) return;
+            selLastIdxRef.current = idx;
+            const a = Math.min(selAnchorRef.current, idx);
+            const b = Math.max(selAnchorRef.current, idx);
+            const md = selModeRef.current;
+            setSelected((prev) => {
+              const next = new Set(prev);
+              for (let i = a; i <= b; i++) {
+                const it = items[i];
+                if (!it) continue;
+                if (md === 'add') next.add(it.id);
+                else next.delete(it.id);
+              }
+              return next;
+            });
+            if (pageY < 140) flashRef.current?.scrollToOffset({ offset: Math.max(0, scrollYRef.current - 18), animated: false });
+            else if (pageY > winHeight - 200) flashRef.current?.scrollToOffset({ offset: scrollYRef.current + 18, animated: false });
+          }}
+          onTouchEnd={() => {
+            setSelDragActive(false);
+            setScrollEnabled(true);
+          }}
+        >
+          <View style={{ flex: 1 }} />
+        </View>
+      )}
+
       {showFolderPicker && (
         <FolderPickerModal
           currentFolderId={folderId}
@@ -437,4 +488,5 @@ const styles = StyleSheet.create({
   checkWrapOn: { backgroundColor: colors.accent, borderColor: colors.accent },
   empty: { alignItems: 'center', paddingTop: 90, paddingHorizontal: 40, gap: 10 },
   emptyText: { color: colors.textMuted, fontSize: 13, textAlign: 'center', lineHeight: 19 },
+  selOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100 },
 });

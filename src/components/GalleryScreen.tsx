@@ -520,6 +520,45 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </Pressable>
       ) : null}
 
+      {/* Content */}
+      <View style={styles.listWrap}>
+          <FlashList
+            scrollEnabled={!selDragActive}
+            onScroll={(e) => {
+              scrollYRef.current = e.nativeEvent.contentOffset.y;
+            }}
+            onLayout={(e) => {
+              listPageYRef.current = e.nativeEvent.layout.y;
+            }}
+            ref={flashRef}
+            key={`${viewMode}-${gridStyle}-${columns}`}
+            data={displayItems}
+            numColumns={viewMode === 'grid' ? columns : 1}
+            masonry={isGrid && gridStyle === 'masonry'}
+            renderItem={renderItem}
+            keyExtractor={(i) => i.id}
+            contentContainerStyle={styles.listContent}
+            ListHeaderComponent={highlights}
+            ListEmptyComponent={
+              <View style={styles.empty}>
+                <Ionicons name="lock-closed-outline" size={44} color={colors.textMuted} />
+                <Text style={styles.emptyTitle}>{monthFilter ? 'Nothing this month' : 'Your vault is empty'}</Text>
+                <Text style={styles.emptyText}>
+                  {monthFilter
+                    ? 'No media was added in this month.'
+                    : 'Everything you import is encrypted on this device and visible only here.'}
+                </Text>
+                {!monthFilter && (
+                  <Pressable style={styles.emptyButton} onPress={() => void onImport()}>
+                    <Ionicons name="add" size={18} color="#fff" />
+                    <Text style={styles.emptyButtonText}>Import media</Text>
+                  </Pressable>
+                )}
+              </View>
+            }
+          />
+        </View>
+
       {/* Selection drag overlay — captures ALL touches when active, preventing scroll */}
       {selDragActive && (
         <View
@@ -560,44 +599,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </View>
       )}
 
-      {/* Content */}
-      <View style={styles.listWrap}>
-          <FlashList
-            scrollEnabled={!selDragActive}
-            onScroll={(e) => {
-              scrollYRef.current = e.nativeEvent.contentOffset.y;
-            }}
-            onLayout={(e) => {
-              listPageYRef.current = e.nativeEvent.layout.y;
-            }}
-            ref={flashRef}
-            key={`${viewMode}-${gridStyle}-${columns}`}
-            data={displayItems}
-            numColumns={viewMode === 'grid' ? columns : 1}
-            masonry={isGrid && gridStyle === 'masonry'}
-            renderItem={renderItem}
-            keyExtractor={(i) => i.id}
-            contentContainerStyle={styles.listContent}
-            ListHeaderComponent={highlights}
-            ListEmptyComponent={
-              <View style={styles.empty}>
-                <Ionicons name="lock-closed-outline" size={44} color={colors.textMuted} />
-                <Text style={styles.emptyTitle}>{monthFilter ? 'Nothing this month' : 'Your vault is empty'}</Text>
-                <Text style={styles.emptyText}>
-                  {monthFilter
-                    ? 'No media was added in this month.'
-                    : 'Everything you import is encrypted on this device and visible only here.'}
-                </Text>
-                {!monthFilter && (
-                  <Pressable style={styles.emptyButton} onPress={() => void onImport()}>
-                    <Ionicons name="add" size={18} color="#fff" />
-                    <Text style={styles.emptyButtonText}>Import media</Text>
-                  </Pressable>
-                )}
-              </View>
-            }
-          />
-        </View>
 
       {/* Sort + view options menu */}
       <Modal
