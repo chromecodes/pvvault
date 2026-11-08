@@ -530,42 +530,8 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
         </Pressable>
       ) : null}
 
-      {/* Content — when select mode is on, the parent captures ALL touches so
-          the user can drag-select or tap-select without the FlashList competing */}
-      <View
-        style={{ flex: 1 }}
-        onStartShouldSetResponderCapture={() => selectMode}
-        onMoveShouldSetResponderCapture={() => selectMode}
-        onResponderGrant={(e) => {
-          const { pageX, pageY } = e.nativeEvent;
-          const idx = itemAtPoint(pageX, pageY);
-          const md: 'add' | 'remove' = idx >= 0 && displayItems[idx] && selected.has(displayItems[idx].id) ? 'remove' : 'add';
-          selDragRef.current = { startX: pageX, startY: pageY, mode: md, moved: false };
-          if (idx >= 0) applyRange(idx, idx, md);
-        }}
-        onResponderMove={(e) => {
-          const d = selDragRef.current;
-          if (!d) return;
-          const { pageX, pageY } = e.nativeEvent;
-          if (!d.moved && Math.abs(pageX - d.startX) < 12 && Math.abs(pageY - d.startY) < 12) return;
-          d.moved = true;
-          const contentX = pageX - 10;
-          const contentY = pageY - listPageYRef.current + scrollYRef.current - 10;
-          const col = Math.max(0, Math.min(columns - 1, Math.floor(contentX / slotWRef.current)));
-          const row = Math.max(0, Math.floor(contentY / rowHRef.current));
-          const idx = Math.min(displayItems.length - 1, row * columns + col);
-          if (idx !== lastHoverRef.current) {
-            lastHoverRef.current = idx;
-            const a = Math.min(dragAnchorRef.current, idx);
-            const b = Math.max(dragAnchorRef.current, idx);
-            applyRange(a, b, d.mode);
-          }
-        }}
-        onResponderRelease={() => {
-          selDragRef.current = null;
-        }}
-      >
-        <View style={styles.listWrap}>
+      {/* Content */}
+      <View style={styles.listWrap}>
           <FlashList
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
@@ -601,7 +567,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             }
           />
         </View>
-      </View>
 
       {/* Sort + view options menu */}
       <Modal
