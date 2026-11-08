@@ -92,8 +92,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
-  const lastHoverRef = useRef(-1);
-  const dragAnchorRef = useRef(0);
   const scrollYRef = useRef(0);
   const listPageYRef = useRef(0);
   const slotWRef = useRef(0);
@@ -103,7 +101,6 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const isGrid = viewMode === 'grid';
-  const dragSelectSupported = isGrid && gridStyle !== 'masonry';
   const [selDragActive, setSelDragActive] = useState(false);
   const [scrollEnabled, setScrollEnabled] = useState(true);
   const selAnchorRef = useRef(-1);
