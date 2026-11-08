@@ -9,7 +9,7 @@ import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { buildStoryVideo, storyImageDurationSec, storyVideoKey } from '@/lib/encoder';
-import { saveStoryOrder } from '@/lib/db';
+import { saveStoryOrder, setStoryPins } from '@/lib/db';
 import { colors, spacing } from '@/lib/theme';
 import { TimelineRibbon } from '@/components/TimelineRibbon';
 import type { Story, VaultItem } from '@/lib/types';
@@ -26,6 +26,7 @@ const FIXED_BOTTOM = RIBBON_H + SCRUBBER_H;
 export default function StoryScreen() {
   const { key } = useLocalSearchParams<{ key: string }>();
   const stories = useStoriesStore((s) => s.stories);
+  const bump = useVaultStore((s) => s.bump);
   const building = useStoriesStore((s) => s.building);
   const fps = useVaultStore((s) => s.storyFps);
   const fit = useVaultStore((s) => s.storyFit);
@@ -116,6 +117,35 @@ export default function StoryScreen() {
     !!builtKeys[activeStory.key] &&
     storyVideoKey(activeStory, { fps, fit, width: 1080, height: 1920 }) !== builtKeys[activeStory.key];
 
+  const handlePinToggle = useCallback(
+    (itemId: string, pinned: boolean) => {
+      void (async () => {
+        if (!activeStory) return;
+        const pins = pinned
+          ? [...activeStory.pins, itemId]
+          : activeStory.pins.filter((pid) => pid !== itemId);
+        await setStoryPins(activeStory.key, pins);
+        const { orderCluster } = await import('@/lib/stories');
+        const { getImageEmbeddings } = await import('@/lib/db');
+        const rows = await getImageEmbeddings();
+        const vecs = new Map<string, Float32Array>();
+        for (const r of rows) {
+          if (!r.embedding) continue;
+          vecs.set(r.id, new Float32Array(r.embedding.buffer.slice(r.embedding.byteOffset, r.embedding.byteOffset + r.embedding.byteLength)));
+        }
+        const reordered = orderCluster(activeStory.items, vecs, pins);
+        const updated: Story = { ...activeStory, pins, items: reordered };
+        useStoriesStore.setState({
+          stories: useStoriesStore.getState().stories.map((s) =>
+            s.key === activeStory.key ? updated : s
+          ),
+        });
+        bump();
+      })();
+    },
+    [activeStory, bump]
+  );
+
   if (!building && stories.length === 0) {
     return (
       <View style={styles.screen}>
@@ -193,6 +223,7 @@ export default function StoryScreen() {
             currentIndex={currentIndex}
             onSeekIndex={seekToIndex}
             onReorder={(items) => handleReorder(activeStory.key, items)}
+            onPinToggle={handlePinToggle}
           />
         </View>
       )}
@@ -239,6 +270,7 @@ function ShortPage({
   }, [fit, story, fps]);
 
   const [built, setBuilt] = useState<{ key: string; uri: string } | null>(null);
+  const bump = useVaultStore((s) => s.bump);
   const [progress, setProgress] = useState(0);
   const [failed, setFailed] = useState(false);
   const [buildingNow, setBuildingNow] = useState(false);
@@ -335,6 +367,43 @@ function ShortPage({
   useEffect(() => {
     onPlayerCreated(story.key, videoUri ? player : null);
   }, [story.key, videoUri, player, onPlayerCreated]);
+
+  const handlePinToggle = useCallback(
+    (itemId: string, pinned: boolean) => {
+      void (async () => {
+        const pins = pinned
+          ? [...story.pins, itemId]
+          : story.pins.filter((pid) => pid !== itemId);
+        await setStoryPins(story.key, pins);
+        // re-order the story: pinned frame first, then NN-chain
+        const { orderCluster } = await import('@/lib/stories');
+        const { getImageEmbeddings } = await import('@/lib/db');
+        const rows = await getImageEmbeddings();
+        const vecs = new Map<string, Float32Array>();
+        for (const r of rows) {
+          if (!r.embedding) continue;
+          vecs.set(
+            r.id,
+            new Float32Array(
+              r.embedding.buffer.slice(
+                r.embedding.byteOffset,
+                r.embedding.byteOffset + r.embedding.byteLength
+              )
+            )
+          );
+        }
+        const reordered = orderCluster(story.items, vecs, pins);
+        const updated: Story = { ...story, pins, items: reordered };
+        useStoriesStore.setState({
+          stories: useStoriesStore.getState().stories.map((s) =>
+            s.key === story.key ? updated : s
+          ),
+        });
+        bump();
+      })();
+    },
+    [story, setStoryPins, bump]
+  );
 
   const onShare = async () => {
     if (!videoUri) return;

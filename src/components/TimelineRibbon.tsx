@@ -26,9 +26,10 @@ interface Props {
   currentIndex: number;
   onSeekIndex: (i: number) => void;
   onReorder: (items: VaultItem[]) => void;
+  onPinToggle: (itemId: string, pinned: boolean) => void;
 }
 
-export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: Props) {
+export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder, onPinToggle }: Props) {
   const [pinMode, setPinMode] = useState(false);
   const pinCount = story.pins.length;
 
@@ -100,16 +101,10 @@ export function TimelineRibbon({ story, currentIndex, onSeekIndex, onReorder }: 
   );
 
   const togglePin = (item: VaultItem) => {
-    const pins = story.pins.includes(item.id)
-      ? story.pins.filter((pid) => pid !== item.id)
-      : [...story.pins, item.id];
+    const pinned = !story.pins.includes(item.id);
+    const pins = pinned ? [...story.pins, item.id] : story.pins.filter((pid) => pid !== item.id);
     void setStoryPins(story.key, pins);
-    // marker only — the manual order stays authoritative
-    useStoriesStore.setState({
-      stories: useStoriesStore.getState().stories.map((s) =>
-        s.key === story.key ? { ...s, pins } : s
-      ),
-    });
+    onPinToggle(item.id, pinned);
   };
 
   const renderItem = ({ item, drag, isActive, getIndex }: RenderItemParams<VaultItem>) => {
