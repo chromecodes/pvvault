@@ -374,16 +374,13 @@ export async function getStoryPins(key: string): Promise<string[]> {
 
 export async function setStoryPins(key: string, itemIds: string[]): Promise<void> {
   const db = await getDb();
-  await db.withTransactionAsync(async () => {
-    await db.runAsync('DELETE FROM story_pins WHERE key = ?', [key]);
-    for (let i = 0; i < itemIds.length; i++) {
-      await db.runAsync('INSERT INTO story_pins (key, item_id, pos) VALUES (?, ?, ?)', [
-        key,
-        itemIds[i],
-        i,
-      ]);
-    }
-  });
+  await db.runAsync('DELETE FROM story_pins WHERE key = ?', [key]);
+  for (let i = 0; i < itemIds.length; i++) {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO story_pins (key, item_id, pos) VALUES (?, ?, ?)',
+      [key, itemIds[i], i]
+    );
+  }
 }
 
 // ---------- story manual orders ----------
