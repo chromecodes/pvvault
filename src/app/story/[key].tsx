@@ -276,7 +276,11 @@ function ShortPage({
   const [failed, setFailed] = useState(false);
   const [buildingNow, setBuildingNow] = useState(false);
 
-  const videoUri = built?.uri ?? null; // keeps playing the previous cut while a rebuild is staged/running
+  const wantKey = useMemo(
+    () => storyVideoKey(story, { fps, fit, width: 1080, height: 1920 }),
+    [story, fps, fit]
+  );
+  const videoUri = built && built.key === wantKey ? built.uri : built?.uri ?? null;
 
   const onBuiltRef = useRef(onBuilt);
   onBuiltRef.current = onBuilt;
@@ -317,23 +321,46 @@ function ShortPage({
     };
   }, []);
 
-  // first build when the page becomes active (deps intentionally omitted:
-  // rebuilds are manual via the Rebuild button)
+  // auto-build / auto-rebuild: fires when the page becomes active OR when
+  // the story order / fps / fit changes (pin, reorder, settings)
   useEffect(() => {
-    if (!active || built) return;
-    const cleanup = build();
-    return cleanup;
+    if (!active) return;
+    if (built && built.key === wantKey) return; // already built with current settings
+    const s = storyRef.current;
+    const f = fpsRef.current;
+    const fitMode = fitRef.current;
+    let alive = true;
+    void (async () => {
+      await Promise.resolve();
+      if (!alive) return;
+      setBuildingNow(true);
+      setProgress(0);
+      setFailed(false);
+      try {
+        const uri = await buildStoryVideo(s, {
+          fps: f,
+          fit: fitMode,
+          width: 1080,
+          height: 1920,
+          onProgress: (p) => {
+            if (alive) setProgress(p);
+          },
+        });
+        const videoKey = storyVideoKey(s, { fps: f, fit: fitMode, width: 1080, height: 1920 });
+        onBuiltRef.current(s.key, videoKey);
+        if (alive) setBuilt({ key: videoKey, uri });
+      } catch (e) {
+        console.warn('story encode failed', e);
+        if (alive) setFailed(true);
+      } finally {
+        if (alive) setBuildingNow(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, build]);
-
-  // manual rebuild (Rebuild button bumps buildTick)
-  const lastTick = useRef(buildTick);
-  useEffect(() => {
-    if (buildTick === lastTick.current) return;
-    lastTick.current = buildTick;
-    build();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buildTick, onBuilt]);
+  }, [active, wantKey]);
 
   const player = useVideoPlayer(videoUri ?? null, (p) => {
     p.loop = true;
