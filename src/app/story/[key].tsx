@@ -134,6 +134,7 @@ export default function StoryScreen() {
           vecs.set(r.id, new Float32Array(r.embedding.buffer.slice(r.embedding.byteOffset, r.embedding.byteOffset + r.embedding.byteLength)));
         }
         const reordered = orderCluster(activeStory.items, vecs, pins);
+        void saveStoryOrder(activeStory.key, reordered.map((i) => i.id));
         const updated: Story = { ...activeStory, pins, items: reordered };
         useStoriesStore.setState({
           stories: useStoriesStore.getState().stories.map((s) =>
