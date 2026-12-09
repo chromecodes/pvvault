@@ -42,17 +42,28 @@ export default function StoriesScreen() {
       // Let the navigation transition finish before doing any clustering work.
       // The rAF probe logs scheduled vs fired — on Android, JS-timer-driven
       // callbacks (rAF included) can stall while the activity is paused, and a
-      // stalled rAF here means rebuild never runs (stuck skeletons).
-      diag.info('stories', 'focus: rAF scheduled');
-      const frame = requestAnimationFrame(() => {
-        diag.info('stories', 'rAF fired → rebuild', {
-          version: versionRef.current,
-        });
+      // stalled rAF here means rebuild never runs (stuck skeletons). A timer
+      // fallback triggers the rebuild even when the rAF callback is lost;
+      // `fired` guards against a double run.
+      let fired = false;
+      const kick = (via: 'raf' | 'timer-fallback') => {
+        if (fired) return;
+        fired = true;
+        diag.info('stories', `rebuild via ${via}`, { version: versionRef.current });
         void rebuild(thresholdRef.current, pinRef.current, versionRef.current).catch((e) => {
           diag.error('stories', `rebuild failed: ${e instanceof Error ? e.message : String(e)}`);
         });
-      });
-      return () => cancelAnimationFrame(frame);
+      };
+      diag.info('stories', 'focus: rAF scheduled');
+      const frame = requestAnimationFrame(() => kick('raf'));
+      const fallback = setTimeout(() => {
+        diag.warn('stories', 'rAF did not fire — using timer fallback');
+        kick('timer-fallback');
+      }, 350);
+      return () => {
+        cancelAnimationFrame(frame);
+        clearTimeout(fallback);
+      };
     }, [rebuild])
   );
 

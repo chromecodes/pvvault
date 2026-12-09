@@ -64,6 +64,8 @@ export default function FolderScreen() {
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
 
+  const [retryNonce, setRetryNonce] = useState(0);
+
   useEffect(() => {
     let alive = true;
     void (async () => {
@@ -71,7 +73,7 @@ export default function FolderScreen() {
         const [f, subs, counts, folderItems] = await diagSpan(
           'folder-load',
           `folder ${folderId}`,
-          { dataVersion },
+          { dataVersion, retryNonce },
           async () =>
             await Promise.all([
               getFolder(folderId),
@@ -94,7 +96,23 @@ export default function FolderScreen() {
     return () => {
       alive = false;
     };
-  }, [folderId, dataVersion]);
+  }, [folderId, dataVersion, retryNonce]);
+
+  // Self-healing: a folder load left unresolved past 5s (lost native callback
+  // during a back-gesture transition, cancelled race) retries automatically
+  // instead of leaving permanent skeletons until the app is killed.
+  useEffect(() => {
+    if (!loading) return;
+    const t = setTimeout(() => {
+      diag.warn('folder-load', 'load unresolved after 5s — retrying', {
+        folderId,
+        dataVersion,
+        items: items.length,
+      });
+      setRetryNonce((n) => n + 1);
+    }, 5000);
+    return () => clearTimeout(t);
+  }, [loading, dataVersion, folderId, items.length]);
 
   useEffect(() => {
     displayItemsRef.current = items;

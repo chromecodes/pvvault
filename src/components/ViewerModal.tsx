@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, BackHandler, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import PagerView from 'react-native-pager-view';
 import Animated, {
   useAnimatedStyle,
@@ -12,6 +12,7 @@ import { deleteItemRows, getFolder } from '@/lib/db';
 import { parseFileMeta } from '@/lib/metadata';
 import { parseExifDate } from '@/lib/exif';
 import { useVaultStore } from '@/lib/store';
+import { diag } from '@/lib/diag-log';
 import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
 import { formatBytes, formatDate, formatDuration } from '@/lib/format';
 import type { VaultItem } from '@/lib/types';
@@ -35,6 +36,27 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   useVaultStore((s) => s.appearanceVersion);
   const item = items[page];
   const isVideo = item?.type === 'video';
+
+  // Consume the hardware/gesture back press while the viewer is open. RN's
+  // Modal normally routes back to onRequestClose, but on some devices the
+  // edge-swipe gesture also reaches the navigation stack underneath — popping
+  // the screen out from under an open modal (observed as permanent gray
+  // skeletons afterwards). Consuming here guarantees a single, explicit close.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      diag.info('viewer', 'back consumed by viewer');
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
+
+  // Recorder: correlate the gray screen with viewer open/close transitions.
+  useEffect(() => {
+    diag.info('viewer', 'open', { index, items: items.length });
+    return () => diag.info('viewer', 'close');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- log once per open with open-time values
+  }, []);
 
   // swipe-down-to-dismiss state (applies to image pages)
   const dragY = useSharedValue(0);
