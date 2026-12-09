@@ -2,12 +2,20 @@ import { create } from 'zustand';
 import { getSetting, setSetting } from './db';
 import type { GridStyle, SortDir, SortField, ViewMode } from './types';
 import { buildStories, type Story } from './stories';
+import type { ApkUpdateManifest } from './apk-updates';
 
 export const STORY_THRESHOLDS: [number, string][] = [
   [0.65, 'Loose'],
   [0.72, 'Balanced'],
   [0.8, 'Tight'],
   [0.88, 'Very tight'],
+];
+// Reference (pin) filter: how similar a frame must be to a pinned frame to stay.
+export const STORY_PIN_THRESHOLDS: [number, string][] = [
+  [0.80, 'Loose'],
+  [0.85, 'Balanced'],
+  [0.90, 'Tight'],
+  [0.95, 'Very tight'],
 ];
 // fps = frames (images) per second: 120 fps => 120 images shown in 1 second
 export const STORY_FPS: number[] = [1, 5, 15, 30, 45, 60, 75, 90, 120];
@@ -35,6 +43,16 @@ interface VaultStoreState {
   columns: number;
   /** highlight-month filter ('YYYY-MM') or null */
   monthFilter: string | null;
+  /** require biometric / device-credential unlock on launch + return to foreground */
+  appLock: boolean;
+  setAppLock: (v: boolean) => void;
+  /** appearance: theme preset + layout density */
+  themeId: string;
+  density: 'cozy' | 'compact';
+  /** increments when appearance changes (separate from vault dataVersion) */
+  appearanceVersion: number;
+  setThemeId: (id: string) => void;
+  setDensity: (d: 'cozy' | 'compact') => void;
   setSimSource: (id: string, name: string) => void;
   clearSimSource: () => void;
   setViewMode: (v: ViewMode) => void;
@@ -46,9 +64,16 @@ interface VaultStoreState {
   bump: () => void;
   /** stories */
   storyThreshold: number;
+  storyPinSimilarity: number;
   storyFps: number;
   storyFit: StoryFit;
+  /** Standalone APK update manifest URL; '' falls back to app.json extra.updateManifestUrl */
+  apkUpdateUrl: string;
+  setApkUpdateUrl: (url: string) => void;
+  /** Manifest found by the launch-time check; consumed by the Settings screen. */
+  pendingApkUpdate: ApkUpdateManifest | null;
   setStoryThreshold: (t: number) => void;
+  setStoryPinSimilarity: (t: number) => void;
   setStoryFps: (f: number) => void;
   setStoryFit: (f: StoryFit) => void;
 }
@@ -86,12 +111,39 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
     set({ monthFilter: m });
     void setSetting('monthFilter', m ?? '');
   },
+  appLock: true,
+  setAppLock: (v) => {
+    set({ appLock: v });
+    void setSetting('appLock', v ? '1' : '0');
+  },
+  themeId: 'violet',
+  density: 'cozy',
+  appearanceVersion: 0,
+  setThemeId: (id) => {
+    set((s) => ({ themeId: id, appearanceVersion: s.appearanceVersion + 1 }));
+    void setSetting('themeId', id);
+  },
+  setDensity: (density) => {
+    set((s) => ({ density, appearanceVersion: s.appearanceVersion + 1 }));
+    void setSetting('density', density);
+  },
   storyThreshold: 0.72,
+  storyPinSimilarity: 0.9,
   storyFps: 30,
   storyFit: 'cover',
+  apkUpdateUrl: '',
+  setApkUpdateUrl: (url) => {
+    set({ apkUpdateUrl: url.trim() });
+    void setSetting('apkUpdateUrl', url.trim());
+  },
+  pendingApkUpdate: null,
   setStoryThreshold: (t) => {
     set({ storyThreshold: t });
     void setSetting('storyThreshold', String(t));
+  },
+  setStoryPinSimilarity: (t) => {
+    set({ storyPinSimilarity: t });
+    void setSetting('storyPinSimilarity', String(t));
   },
   setStoryFps: (f) => {
     set({ storyFps: f });
@@ -117,7 +169,7 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
 }));
 
 export async function loadPrefs(): Promise<void> {
-  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter, st, sf, sfit] =
+  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter, appLock, themeId, density, st, sps, sf, sfit, apkUpdateUrl] =
     await Promise.all([
       getSetting('viewMode'),
       getSetting('sortField'),
@@ -127,9 +179,14 @@ export async function loadPrefs(): Promise<void> {
       getSetting('gridStyle'),
       getSetting('gridColumns'),
       getSetting('monthFilter'),
+      getSetting('appLock'),
+      getSetting('themeId'),
+      getSetting('density'),
       getSetting('storyThreshold'),
+      getSetting('storyPinSimilarity'),
       getSetting('storyFps'),
       getSetting('storyFit'),
+      getSetting('apkUpdateUrl'),
     ]);
   useVaultStore.setState({
     viewMode: viewMode === 'list' ? 'list' : 'grid',
@@ -144,11 +201,16 @@ export async function loadPrefs(): Promise<void> {
       : 'masonry',
     columns: Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, parseInt(gridColumns ?? '3', 10) || 3)),
     monthFilter: monthFilter || null,
+    appLock: appLock == null ? true : appLock === '1',
+    themeId: themeId || 'violet',
+    density: density === 'compact' ? 'compact' : 'cozy',
     storyThreshold: st ? parseFloat(st) : 0.72,
+    storyPinSimilarity: sps ? parseFloat(sps) : 0.9,
     storyFps: sf ? parseInt(sf, 10) : 30,
     storyFit: (['contain', 'cover', 'fill'] as StoryFit[]).includes(sfit as StoryFit)
       ? (sfit as StoryFit)
       : 'cover',
+    apkUpdateUrl: apkUpdateUrl ?? '',
     prefsLoaded: true,
   });
 }
@@ -157,20 +219,51 @@ export async function loadPrefs(): Promise<void> {
 interface StoriesState {
   stories: Story[];
   building: boolean;
-  rebuild: (threshold: number) => Promise<void>;
+  /** `${dataVersion}|${threshold}|${pinSimilarity}` of the last build */
+  builtKey: string | null;
+  rebuild: (
+    threshold: number,
+    pinSimilarity: number,
+    dataVersion: number,
+    force?: boolean
+  ) => Promise<void>;
 }
 
-export const useStoriesStore = create<StoriesState>((set) => ({
-  stories: [],
-  building: false,
-  rebuild: async (threshold: number) => {
-    if (useStoriesStore.getState().building) return;
-    set({ building: true });
-    try {
-      const stories = await buildStories(threshold);
-      set({ stories });
-    } finally {
-      set({ building: false });
-    }
-  },
-}));
+const storyBuildKey = (dataVersion: number, threshold: number, pinSimilarity: number) =>
+  `${dataVersion}|${threshold}|${pinSimilarity}`;
+
+export const useStoriesStore = create<StoriesState>((set) => {
+  // Coalesce requests: while a build runs, remember only the latest settings and
+  // run once more when it finishes. Identical requests are skipped entirely so
+  // opening the Stories page reuses the cache unless settings or the vault changed.
+  let queued: { threshold: number; pinSimilarity: number; dataVersion: number } | null = null;
+  let running = false;
+  return {
+    stories: [],
+    building: false,
+    builtKey: null,
+    rebuild: async (threshold, pinSimilarity, dataVersion, force = false) => {
+      const key = storyBuildKey(dataVersion, threshold, pinSimilarity);
+      if (!force && !running && useStoriesStore.getState().builtKey === key) return;
+
+      queued = { threshold, pinSimilarity, dataVersion };
+      if (running) return;
+      running = true;
+      set({ building: true });
+      try {
+        while (queued) {
+          const args = queued;
+          queued = null;
+          const stories = await buildStories(args.threshold, args.pinSimilarity);
+          set({
+            stories,
+            builtKey: storyBuildKey(args.dataVersion, args.threshold, args.pinSimilarity),
+          });
+        }
+      } finally {
+        running = false;
+        set({ building: false });
+      }
+    },
+  };
+});
