@@ -13,10 +13,15 @@ expo-env.d.ts
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
+keystore.properties
+signing.properties
+credentials.json
+/gradle.properties
 
 # Metro
 .metro-health-check*
@@ -38,6 +43,13 @@ yarn-error.*
 
 example
 
+# sample media / archives
+sample.zip
+*.zip
+
 # generated native folders
 /ios
 /android
+
+# local module build outputs
+modules/story-encoder/android/build/

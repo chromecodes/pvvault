@@ -1,9 +1,0 @@
-expo.modules.storyencoder.story-encoder-pngs-0 /home/hameed/projects/android/pvvault/modules/story-encoder/android/build/generated/res/pngs/debug
-expo.modules.storyencoder.story-encoder-updated_navigation_xml-1 /home/hameed/projects/android/pvvault/modules/story-encoder/android/build/generated/updated_navigation_xml/debug
-expo.modules.storyencoder.story-encoder-mergeDebugResources-2 /home/hameed/projects/android/pvvault/modules/story-encoder/android/build/intermediates/incremental/debug/mergeDebugResources/merged.dir
-expo.modules.storyencoder.story-encoder-mergeDebugResources-3 /home/hameed/projects/android/pvvault/modules/story-encoder/android/build/intermediates/incremental/debug/mergeDebugResources/stripped.dir
-expo.modules.storyencoder.story-encoder-debug-4 /home/hameed/projects/android/pvvault/modules/story-encoder/android/build/intermediates/merged_res/debug/mergeDebugResources
-expo.modules.storyencoder.story-encoder-debug-5 /home/hameed/projects/android/pvvault/modules/story-encoder/android/build/intermediates/packaged_res/debug/packageDebugResources
-expo.modules.storyencoder.story-encoder-debug-6 /home/hameed/projects/android/pvvault/modules/story-encoder/android/src/debug/res
-expo.modules.storyencoder.story-encoder-main-7 /home/hameed/projects/android/pvvault/modules/story-encoder/android/src/main/res
-gradleHome-0 /home/hameed/.gradle
