@@ -16,6 +16,7 @@ import { checkForApkUpdate } from '@/lib/apk-updates';
 import { resumeQueue } from '@/lib/import-queue';
 import { AppLock } from '@/components/AppLock';
 import { ImportQueueBanner } from '@/components/ImportQueueBanner';
+import { UpdatePromptSheet } from '@/components/UpdatePromptSheet';
 import { VaultDarkTheme, colors, radius, spacing, createThemedStyles, useThemePalette } from '@/lib/theme';
 
 SplashScreen.preventAutoHideAsync();
@@ -67,9 +68,9 @@ export default function RootLayout() {
       });
     }, 2500);
 
-    // Non-blocking launch-time APK update check (result surfaces in Settings).
+    // Non-blocking launch-time APK update check (slide-up prompt if available).
     const updateTimer = setTimeout(() => {
-      checkForApkUpdate()
+      void checkForApkUpdate()
         .then((result) => {
           if (result.available && result.manifest) {
             useVaultStore.setState({ pendingApkUpdate: result.manifest });
@@ -78,17 +79,27 @@ export default function RootLayout() {
         .catch(() => {
           // Offline or unconfigured: standalone updates stay manual in Settings.
         });
-    }, 5000);
+    }, 2500);
     return () => {
       clearTimeout(backfillTimer);
       clearTimeout(updateTimer);
     };
   }, []);
 
-  // Re-lock when the app goes to the background (vault behaviour).
+  // Re-lock when the app goes to the background (vault behaviour); re-check for
+  // updates when it returns to the foreground so the prompt stays fresh.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useVaultStore.getState().appLock) setLocked(true);
+      if (state === 'active') {
+        void checkForApkUpdate()
+          .then((result) => {
+            if (result.available && result.manifest) {
+              useVaultStore.setState({ pendingApkUpdate: result.manifest });
+            }
+          })
+          .catch(() => {});
+      }
     });
     return () => sub.remove();
   }, []);
@@ -122,6 +133,8 @@ export default function RootLayout() {
           </Stack>
           {/* Floating background-import status; visible on every screen. */}
           <ImportQueueBanner />
+          {/* Slide-up update prompt with changelog + download. */}
+          <UpdatePromptSheet />
         </View>
       </ThemeProvider>
     </GestureHandlerRootView>

@@ -288,6 +288,13 @@ async function runPump(): Promise<void> {
         }
         await useImportQueueStore.getState().refresh();
       }
+
+      // Hold indexing until EVERY queued archive is imported: one TFLite pass
+      // for the whole batch (per-archive indexing would thrash the CPU between
+      // downloads/extractions). If new jobs arrived during the pass, the outer
+      // loop imports them first and indexes again at the end.
+      if (pumpWake) continue;
+      await runEmbeddingSweep();
     }
   } catch (e) {
     console.warn('import queue pump crashed', e);
@@ -401,16 +408,25 @@ async function processJob(row: QueueRow): Promise<void> {
 
   setLive(null);
   await useImportQueueStore.getState().refresh();
+  bumpThrottled(true);
 
-  // Deferred second pass: embeddings for everything still missing one — this
-  // job's images plus anything a previous crash left un-embedded. Runs with a
-  // small retry loop because a concurrently-running backfill (e.g. the launch
-  // warm-up) makes backfillEmbeddings a no-op.
-  setLive({ jobId: row.id, jobName: row.name, done: 0, total: 0, currentFile: null, phase: 'embed' });
+  // Breathing room between archives.
+  await sleep(300);
+}
+
+/**
+ * Deferred second pass: embeddings for everything still missing one — the
+ * images of all imported archives plus anything a previous crash left
+ * un-embedded. Runs once after the queue fully drains, with a small retry
+ * loop because a concurrently-running backfill (e.g. the launch warm-up)
+ * makes backfillEmbeddings a no-op.
+ */
+async function runEmbeddingSweep(): Promise<void> {
+  setLive({ jobId: '', jobName: 'All archives', done: 0, total: 0, currentFile: null, phase: 'embed' });
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       await backfillEmbeddings((p) =>
-        setLive({ jobId: row.id, jobName: row.name, done: p.done, total: p.total, currentFile: null, phase: 'embed' })
+        setLive({ jobId: '', jobName: 'All archives', done: p.done, total: p.total, currentFile: null, phase: 'embed' })
       );
       const coverage = await embeddingCoverage();
       if (coverage.embedded >= coverage.total) break;
@@ -420,10 +436,7 @@ async function processJob(row: QueueRow): Promise<void> {
     console.warn('embedding backfill failed', e);
   }
   setLive(null);
-  bumpThrottled(true);
-
-  // Breathing room between archives.
-  await sleep(300);
+  useVaultStore.getState().bump();
 }
 
 // ---------- launch resume ----------

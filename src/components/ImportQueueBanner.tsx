@@ -16,7 +16,7 @@ export function ImportQueueBanner() {
   const live = useImportQueueStore((s) => s.live);
 
   // Redundant on the queue detail screen itself.
-  if (!active || pathname === '/import-queue') return null;
+  if ((!active && !live) || pathname === '/import-queue') return null;
 
   const label = live
     ? liveStatusLabel(live)

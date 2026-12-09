@@ -64,6 +64,7 @@ export default function ImportQueueScreen() {
         renderItem={({ item }) => (
           <JobRow job={item} live={live && live.jobId === item.id ? live : null} onCancel={onCancel} />
         )}
+        ListHeaderComponent={live && live.jobId === '' ? IndexingHeader : null}
         contentContainerStyle={styles.listContent}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={
@@ -83,6 +84,21 @@ export default function ImportQueueScreen() {
 
 function Separator() {
   return <View style={styles.sep} />;
+}
+
+/** Shown while the deferred embedding pass runs after the whole queue drained. */
+function IndexingHeader() {
+  return (
+    <View style={styles.row}>
+      <View style={styles.rowIcon}>
+        <ActivityIndicator size="small" color={colors.accent} />
+      </View>
+      <View style={styles.rowBody}>
+        <Text style={styles.rowName}>Indexing imported media…</Text>
+        <Text style={styles.rowSub}>Similarity and stories fill in after this pass</Text>
+      </View>
+    </View>
+  );
 }
 
 function JobRow({

@@ -70,8 +70,12 @@ interface VaultStoreState {
   /** Standalone APK update manifest URL; '' falls back to app.json extra.updateManifestUrl */
   apkUpdateUrl: string;
   setApkUpdateUrl: (url: string) => void;
-  /** Manifest found by the launch-time check; consumed by the Settings screen. */
+  /** Manifest found by the launch-time check; consumed by the prompt sheet + Settings. */
   pendingApkUpdate: ApkUpdateManifest | null;
+  setPendingApkUpdate: (m: ApkUpdateManifest | null) => void;
+  /** Update prompt: latest versionCode the user chose "Not now" on (persisted). */
+  dismissedApkVersionCode: number;
+  setDismissedApkVersionCode: (code: number) => void;
   setStoryThreshold: (t: number) => void;
   setStoryPinSimilarity: (t: number) => void;
   setStoryFps: (f: number) => void;
@@ -137,6 +141,12 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
     void setSetting('apkUpdateUrl', url.trim());
   },
   pendingApkUpdate: null,
+  setPendingApkUpdate: (m) => set({ pendingApkUpdate: m }),
+  dismissedApkVersionCode: 0,
+  setDismissedApkVersionCode: (code) => {
+    set({ dismissedApkVersionCode: code });
+    void setSetting('dismissedApkVersionCode', String(code));
+  },
   setStoryThreshold: (t) => {
     set({ storyThreshold: t });
     void setSetting('storyThreshold', String(t));
@@ -169,7 +179,7 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
 }));
 
 export async function loadPrefs(): Promise<void> {
-  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter, appLock, themeId, density, st, sps, sf, sfit, apkUpdateUrl] =
+  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter, appLock, themeId, density, st, sps, sf, sfit, apkUpdateUrl, dismissedApkVersionCode] =
     await Promise.all([
       getSetting('viewMode'),
       getSetting('sortField'),
@@ -187,6 +197,7 @@ export async function loadPrefs(): Promise<void> {
       getSetting('storyFps'),
       getSetting('storyFit'),
       getSetting('apkUpdateUrl'),
+      getSetting('dismissedApkVersionCode'),
     ]);
   useVaultStore.setState({
     viewMode: viewMode === 'list' ? 'list' : 'grid',
@@ -211,6 +222,7 @@ export async function loadPrefs(): Promise<void> {
       ? (sfit as StoryFit)
       : 'cover',
     apkUpdateUrl: apkUpdateUrl ?? '',
+    dismissedApkVersionCode: parseInt(dismissedApkVersionCode ?? '0', 10) || 0,
     prefsLoaded: true,
   });
 }

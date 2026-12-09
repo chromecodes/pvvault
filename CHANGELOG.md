@@ -23,6 +23,19 @@ versioning is [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Update prompt on open** — the launch update check now fires earlier and
+  re-checks on every return to the foreground; when a newer standalone APK is
+  available, a slide-up sheet shows the release notes (changelog) with a
+  **Download update** action (live progress, SHA-256 verified) and **Not now**
+  (remembers the dismissed version — a newer build re-prompts).
+
+### Changed
+- **Indexing held until the whole import queue drains** — TFLite embeddings no
+  longer run after every archive; one low-priority indexing pass covers all
+  imported archives (plus anything left un-embedded by a crash) once the last
+  zip finishes.
+
+### Added
 - **OTA app updates** — added `expo-updates` and **Settings → App updates** to
   check the configured EAS Update channel, download an available bundle, and
   restart into it. Includes `app.json` runtime/channel config and `eas.json`
