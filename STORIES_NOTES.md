@@ -1,3 +1,7 @@
+> **Superseded** — this was the original design brief. The implemented Stories
+> model lives in `src/lib/story-order.ts` (reference groups + `[ref … matches]`
+> segments, cached builds). Kept for historical context.
+
 # Stories Feature — Bug Notes & Vision
 
 ## Vision

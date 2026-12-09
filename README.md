@@ -1,56 +1,70 @@
-# Welcome to your Expo app 👋
+# PVVault
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+A private, on-device vault for images and videos. Nothing leaves the phone.
 
-## Get started
+## What it does
 
-1. Install dependencies
+- **Private media vault** — imports go into the app's private sandbox (no MediaStore, no
+  cloud backup). The metadata database is SQLCipher-encrypted.
+- **On-device AI grouping** — every image gets a TFLite embedding on import, so the app can
+  find visually similar shots (`Sort vault by similar`) and cluster them into **Stories**.
+- **Stories** — a cluster ordered into a flowing video: reference (pinned) frames anchor the
+  sequence, each followed by its most-similar frames, then the remaining frames. Reorder or
+  swap references, then export the result.
+- **Video export** — render a story as an MP4 and save it to the device, share it, or keep it
+  in the app's Videos tab.
+- **Duplicates** — identical files are detected and grouped so you can keep one and delete the rest.
+- **File info** — camera/EXIF (make, lens, exposure, GPS…), AI generation metadata, and any
+  sidecar file that travelled with the media, all copyable per field.
+- **Custom video player** — double-tap to seek, drag for brightness/volume, speed, rotate, zoom.
 
-   ```bash
-   npm install
-   ```
+## Documentation
 
-2. Start the app
+Full docs live in [`docs/`](./docs/README.md):
 
-   ```bash
-   npx expo start
-   ```
+- [Architecture](./docs/architecture.md) · [Features](./docs/features.md) ·
+  [Stories algorithm](./docs/stories.md) · [Data model](./docs/data-model.md) ·
+  [Security](./docs/security.md) · [Development](./docs/development.md)
+- [Build log](./docs/logs/build-log.md) · [Error log](./docs/logs/error-log.md) ·
+  [Changelog](./CHANGELOG.md)
+- [Build log](./docs/logs/build-log.md) · [Error log](./docs/logs/error-log.md) ·
+  [Changelog](./CHANGELOG.md)
 
-In the output, you'll find options to open the app in a
+## Stack
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+Expo SDK 58 (dev client) · React Native 0.88 · TypeScript · expo-router · Zustand ·
+expo-sqlite (SQLCipher) · expo-video · react-native-gesture-handler/reanimated ·
+react-native-fast-tflite · @shopify/flash-list.
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+## Layout
 
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```
+src/app            expo-router routes (tabs: Images / Videos / Stories / Folders / Settings)
+src/components     UI (gallery, viewer, timeline, export sheet, video player, skeletons)
+src/hooks          data + interaction hooks
+src/lib            db, vault import, embeddings, stories, exif/metadata, crypto, theme
+modules/story-encoder  native MediaCodec H.264 story encoder
+plugins            config plugins (security)
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+## Develop
 
-### Other setup steps
+```bash
+npx expo start                # dev server
+npx expo run:android          # native dev build (required for native modules)
+npx expo lint                 # eslint
+npx tsc --noEmit              # typecheck
+npx expo-doctor               # dependency/config health
+```
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+Native modules added since the last build (e.g. `expo-clipboard`, `expo-screen-orientation`)
+require a fresh dev build.
 
-## Learn more
+## Security model
 
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+- Media files live in `<app documents>/pvvault/`, invisible to other apps and excluded from
+  Android auto-backup (`allowBackup=false`); they are protected by the OS app sandbox and
+  device file-based encryption.
+- The metadata/embedding database is SQLCipher-encrypted with a key held in the hardware
+  Keystore (`expo-secure-store`).
+- `FLAG_SECURE` blocks screenshots and the recents preview (`expo-screen-capture`).

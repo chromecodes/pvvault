@@ -164,3 +164,36 @@ Main feature: k-NN similarity — user picks a "source point" image, everything 
 - [x] Images/Videos tabs remain global (all items); Folders = organization view
 - [ ] Verify on device: create/move/zip flows
 - [ ] Rename folders; drag & drop; folder-aware sort/filter depth
+
+---
+
+## v1 status (current)
+
+Delivered since the original plan:
+
+- **Storage model changed**: media is stored as the original bytes inside the
+  app sandbox (protected by the OS app sandbox + device file-based encryption);
+  the metadata/embedding DB is SQLCipher-encrypted. (The earlier per-file
+  AES-256-GCM layer was retired — `migrateEncryptedFilesToPlain` migrates old
+  installs. `crypto.ts` keeps AES-GCM helpers for backups.)
+- **DB**: `expo-sqlite` + SQLCipher (not op-sqlite). Prefs live in the encrypted
+  DB via `zustand` (not mmkv).
+- **App lock**: biometrics / device credential (`expo-local-authentication`),
+  re-locks on background, toggle in Settings → Security.
+- **Backup**: passphrase-encrypted `.pvvault` export/restore (scrypt + AES-256-GCM
+  over a zip of rows + media).
+- **Stories**: NN-chain ordering with reference (pin) frames + segments, cached by
+  `dataVersion|threshold|pinSimilarity`; only rebuilds when a setting or the vault
+  changes.
+- **Duplicates**: content-hash grouping; import no longer skips duplicates.
+- **Metadata**: local EXIF reader (`exif.ts`) + sidecar (`*.info.json`, `*.txt`, …)
+  extraction, detailed copyable Info sheet.
+- **Video**: custom player (double-tap seek, brightness/volume drag, speed, rotate,
+  pinch-zoom); Videos tab uses video cards.
+- **Tests**: vitest (`pnpm test`) covering story ordering, EXIF, metadata, formatting.
+
+Remaining before store release:
+
+- Final app icon / adaptive icon / splash.
+- Optional: vault "delete originals after import", search + date/size filters,
+  large-vault streaming backup.
