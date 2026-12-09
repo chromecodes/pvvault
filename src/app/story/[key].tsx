@@ -1,18 +1,80 @@
 /* eslint-disable react-hooks/refs -- player/refs are only accessed in callbacks and effects */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
+import { goBack } from '@/lib/nav';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { buildStoryVideo, storyImageDurationSec, storyVideoKey } from '@/lib/encoder';
-import { saveStoryOrder, setStoryPins } from '@/lib/db';
-import { colors, spacing } from '@/lib/theme';
+import { getImageEmbeddings, saveStoryOrder, setStoryPins } from '@/lib/db';
+import { orderClusterWithGroups, reorderWithinGroups } from '@/lib/stories';
+import { mergeStories } from '@/lib/story-merge';
+import { colors, spacing, createThemedStyles} from '@/lib/theme';
 import { TimelineRibbon } from '@/components/TimelineRibbon';
+import { ExportSheet } from '@/components/ExportSheet';
+import { MergeSheet } from '@/components/MergeSheet';
+import { StoryPlayerSkeleton } from '@/components/Skeleton';
+import { MotionItem } from '@/components/motion';
 import type { Story, VaultItem } from '@/lib/types';
+
+/**
+ * Load every image embedding as a float vector map, cached for the session so
+ * repeated pin/reorder operations don't re-read + re-copy every vector from
+ * SQLCipher. Invalidated when the vault changes (see the dataVersion effect).
+ */
+let embeddingVectors: Map<string, Float32Array> | null = null;
+
+async function loadEmbeddingVectors(): Promise<Map<string, Float32Array>> {
+  if (embeddingVectors) return embeddingVectors;
+  const rows = await getImageEmbeddings();
+  const vecs = new Map<string, Float32Array>();
+  for (const r of rows) {
+    if (!r.embedding) continue;
+    vecs.set(
+      r.id,
+      new Float32Array(
+        r.embedding.buffer.slice(
+          r.embedding.byteOffset,
+          r.embedding.byteOffset + r.embedding.byteLength
+        )
+      )
+    );
+  }
+  embeddingVectors = vecs;
+  return vecs;
+}
+
+// A player handle can be released the instant expo-video recreates the player
+// (which happens as soon as a reordered story re-encodes). Touching a released
+// shared object throws — swallow it rather than crashing the app.
+function safeSetCurrentTime(p: VideoPlayer | undefined, t: number): void {
+  if (!p) return;
+  try {
+    p.currentTime = t;
+  } catch {
+    /* player already released */
+  }
+}
+
+function safeSetLoop(p: VideoPlayer | undefined, value: boolean): void {
+  if (!p) return;
+  try {
+    p.loop = value;
+  } catch {
+    /* player already released */
+  }
+}
+
+function safePlayer(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    /* player already released */
+  }
+}
 
 const RIBBON_H = 140; // header row + thumbs + padding
 const SCRUBBER_H = 44;
@@ -26,10 +88,13 @@ const FIXED_BOTTOM = RIBBON_H + SCRUBBER_H;
 export default function StoryScreen() {
   const { key } = useLocalSearchParams<{ key: string }>();
   const stories = useStoriesStore((s) => s.stories);
-  const bump = useVaultStore((s) => s.bump);
   const building = useStoriesStore((s) => s.building);
   const fps = useVaultStore((s) => s.storyFps);
   const fit = useVaultStore((s) => s.storyFit);
+  const pinSim = useVaultStore((s) => s.storyPinSimilarity);
+  const bump = useVaultStore((s) => s.bump);
+  useVaultStore((s) => s.appearanceVersion);
+  const dataVersion = useVaultStore((s) => s.dataVersion);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(8, insets.bottom);
@@ -41,7 +106,17 @@ export default function StoryScreen() {
   const [loop, setLoop] = useState(true);
   const [buildTick, setBuildTick] = useState(0);
   const [builtKeys, setBuiltKeys] = useState<Record<string, string>>({});
+  const [exportOpen, setExportOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  /** true while a reference change is being re-computed (embeddings + order) */
+  const [pinBusy, setPinBusy] = useState(false);
+  const pinBusyRef = useRef(false);
   const playersRef = useRef(new Map<string, VideoPlayer>());
+
+  // Embeddings may have been added/removed with the vault — drop the cache.
+  useEffect(() => {
+    embeddingVectors = null;
+  }, [dataVersion]);
 
   const initialIndex = Math.max(
     0,
@@ -73,27 +148,64 @@ export default function StoryScreen() {
     [activeKey]
   );
 
+  // Jump the playhead to the start so the reordered result is shown immediately
+  // (the old frame-to-time mapping no longer applies after a reorder — BUG-5/GAP-3).
+  const resetPlayhead = useCallback(() => {
+    safeSetCurrentTime(activeKey ? playersRef.current.get(activeKey) : undefined, 0);
+    lastSeekRef.current = Date.now();
+    setActiveTime(0);
+  }, [activeKey]);
+
   const handleReorder = useCallback(
     (storyKey: string, items: VaultItem[]) => {
-      void saveStoryOrder(storyKey, items.map((i) => i.id));
+      const story = useStoriesStore.getState().stories.find((s) => s.key === storyKey);
+      if (!story) return;
+      // A frame's reference group is decided by similarity, not position, so a
+      // drag only reshuffles frames *within* their group (and the tail). That
+      // keeps a frame shared by two references in the higher-similarity group
+      // and always keeps the reference at the head of its group.
+      const constrained = reorderWithinGroups(
+        story.items,
+        story.groupStarts ?? [0],
+        items.map((i) => i.id),
+        story.pins
+      );
+      void saveStoryOrder(storyKey, constrained.map((i) => i.id));
       useStoriesStore.setState({
         stories: useStoriesStore.getState().stories.map((s) =>
-          s.key === storyKey ? { ...s, items } : s
+          s.key === storyKey ? { ...s, items: constrained } : s
         ),
       });
+      resetPlayhead();
     },
-    []
+    [resetPlayhead]
   );
 
   const handleBuilt = useCallback((storyKey: string, videoKey: string) => {
     setBuiltKeys((m) => ({ ...m, [storyKey]: videoKey }));
   }, []);
 
+  const handleTogglePause = useCallback(() => setPaused((p) => !p), []);
+  const handleExport = useCallback(() => setExportOpen(true), []);
+  const handleMergeOpen = useCallback(() => setMergeOpen(true), []);
+
+  /** Fold `other` into the active story, then return to the Stories tab. */
+  const handleMerge = useCallback(
+    async (other: Story) => {
+      if (!activeStory) return;
+      const vecs = await loadEmbeddingVectors();
+      await mergeStories(activeStory, other, vecs, pinSim);
+      bump();
+      goBack('/stories');
+    },
+    [activeStory, pinSim, bump]
+  );
+
   const seek = (t: number) => {
     const p = activeKey ? playersRef.current.get(activeKey) : undefined;
     if (!p) return;
     const v = Math.max(0, t);
-    p.currentTime = v;
+    safeSetCurrentTime(p, v);
     lastSeekRef.current = Date.now();
     setActiveTime(v);
   };
@@ -107,8 +219,7 @@ export default function StoryScreen() {
   const toggleLoop = () => {
     const next = !loop;
     setLoop(next);
-    const p = activeKey ? playersRef.current.get(activeKey) : undefined;
-    if (p) p.loop = next;
+    safeSetLoop(activeKey ? playersRef.current.get(activeKey) : undefined, next);
   };
 
   // staged changes? (video key differs from the built one)
@@ -117,34 +228,76 @@ export default function StoryScreen() {
     !!builtKeys[activeStory.key] &&
     storyVideoKey(activeStory, { fps, fit, width: 1080, height: 1920 }) !== builtKeys[activeStory.key];
 
-  const handlePinToggle = useCallback(
-    (itemId: string, pinned: boolean) => {
+  // While the preview is stale the video still plays the old order, so the
+  // timeline highlight and tap-to-seek would point at the wrong frame — hide /
+  // disable them until Rebuild is pressed.
+  const stale = needsRebuild;
+
+  // Shared path for every reference-order change (pin, unpin, swap). Recomputes
+  // the algorithm layout from the full cluster membership. The algorithm output
+  // is authoritative: each reference is immediately followed by the frames in
+  // its similarity group, so children always follow the reference they belong
+  // to — including when references are swapped.
+  const applyPins = useCallback(
+    (nextPins: string[]) => {
+      if (!activeStory || pinBusyRef.current) return; // ignore taps while re-computing
+      const story = activeStory;
+      pinBusyRef.current = true;
+      setPinBusy(true);
       void (async () => {
-        if (!activeStory) return;
-        const pins = pinned
-          ? [...activeStory.pins, itemId]
-          : activeStory.pins.filter((pid) => pid !== itemId);
-        await setStoryPins(activeStory.key, pins);
-        const { orderCluster } = await import('@/lib/stories');
-        const { getImageEmbeddings } = await import('@/lib/db');
-        const rows = await getImageEmbeddings();
-        const vecs = new Map<string, Float32Array>();
-        for (const r of rows) {
-          if (!r.embedding) continue;
-          vecs.set(r.id, new Float32Array(r.embedding.buffer.slice(r.embedding.byteOffset, r.embedding.byteOffset + r.embedding.byteLength)));
+        try {
+          await setStoryPins(story.key, nextPins);
+          const vecs = await loadEmbeddingVectors();
+          const members = story.members ?? story.items;
+          const { items, groupStarts } = orderClusterWithGroups(
+            members,
+            vecs,
+            nextPins,
+            pinSim
+          );
+          void saveStoryOrder(story.key, items.map((i) => i.id));
+          const updated: Story = { ...story, pins: nextPins, items, groupStarts };
+          useStoriesStore.setState({
+            stories: useStoriesStore.getState().stories.map((s) =>
+              s.key === story.key ? updated : s
+            ),
+          });
+          resetPlayhead();
+        } catch (e) {
+          console.warn('reference update failed', e);
+        } finally {
+          pinBusyRef.current = false;
+          setPinBusy(false);
         }
-        const reordered = orderCluster(activeStory.items, vecs, pins);
-        void saveStoryOrder(activeStory.key, reordered.map((i) => i.id));
-        const updated: Story = { ...activeStory, pins, items: reordered };
-        useStoriesStore.setState({
-          stories: useStoriesStore.getState().stories.map((s) =>
-            s.key === activeStory.key ? updated : s
-          ),
-        });
-        bump();
       })();
     },
-    [activeStory, bump]
+    [activeStory, pinSim, resetPlayhead]
+  );
+
+  const handlePinToggle = useCallback(
+    (itemId: string, pinned: boolean) => {
+      if (!activeStory) return;
+      applyPins(
+        pinned
+          ? [...activeStory.pins, itemId]
+          : activeStory.pins.filter((pid) => pid !== itemId)
+      );
+    },
+    [activeStory, applyPins]
+  );
+
+  /** Swap the position of two reference frames (e.g. ref #1 with ref #3). */
+  const handleSwapPins = useCallback(
+    (aId: string, bId: string) => {
+      if (!activeStory) return;
+      const pins = [...activeStory.pins];
+      const ia = pins.indexOf(aId);
+      const ib = pins.indexOf(bId);
+      if (ia < 0 || ib < 0 || ia === ib) return;
+      [pins[ia], pins[ib]] = [pins[ib], pins[ia]];
+      applyPins(pins);
+    },
+    [activeStory, applyPins]
   );
 
   if (!building && stories.length === 0) {
@@ -152,7 +305,7 @@ export default function StoryScreen() {
       <View style={styles.screen}>
         <SafeAreaView edges={['top']} style={styles.headerSafe}>
           <View style={styles.header}>
-            <Pressable hitSlop={12} onPress={() => router.back()} style={styles.headerBtn}>
+            <Pressable hitSlop={12} onPress={() => goBack('/stories')} style={styles.headerBtn}>
               <Ionicons name="arrow-back" size={24} color={colors.text} />
             </Pressable>
             <Text style={styles.headerTitle}>Stories</Text>
@@ -186,10 +339,12 @@ export default function StoryScreen() {
             fps={fps}
             fit={fit}
             buildTick={buildTick}
-            onTogglePause={() => setPaused((p) => !p)}
+            onTogglePause={handleTogglePause}
             onTimeChange={handleTimeChange}
             onPlayerCreated={handlePlayerCreated}
             onBuilt={handleBuilt}
+            onExport={handleExport}
+            onMerge={handleMergeOpen}
           />
         )}
         onViewableItemsChanged={({ viewableItems }) => {
@@ -221,18 +376,34 @@ export default function StoryScreen() {
           />
           <TimelineRibbon
             story={activeStory}
-            currentIndex={currentIndex}
+            currentIndex={stale ? -1 : currentIndex}
+            busy={pinBusy}
+            stale={stale}
             onSeekIndex={seekToIndex}
             onReorder={(items) => handleReorder(activeStory.key, items)}
             onPinToggle={handlePinToggle}
+            onSwapPins={handleSwapPins}
           />
         </View>
       )}
+
+      {activeStory && exportOpen ? (
+        <ExportSheet visible story={activeStory} onClose={() => setExportOpen(false)} />
+      ) : null}
+
+      {activeStory && mergeOpen ? (
+        <MergeSheet
+          current={activeStory}
+          stories={stories}
+          onClose={() => setMergeOpen(false)}
+          onMerge={handleMerge}
+        />
+      ) : null}
     </View>
   );
 }
 
-function ShortPage({
+function ShortPageImpl({
   story,
   active,
   width,
@@ -246,6 +417,8 @@ function ShortPage({
   onTimeChange,
   onPlayerCreated,
   onBuilt,
+  onExport,
+  onMerge,
 }: {
   story: Story;
   active: boolean;
@@ -260,6 +433,8 @@ function ShortPage({
   onTimeChange: (storyKey: string, t: number, d: number) => void;
   onPlayerCreated: (storyKey: string, p: VideoPlayer | null) => void;
   onBuilt: (storyKey: string, videoKey: string) => void;
+  onExport: () => void;
+  onMerge: () => void;
 }) {
   const fitRef = useRef(fit);
   const storyRef = useRef(story);
@@ -271,71 +446,48 @@ function ShortPage({
   }, [fit, story, fps]);
 
   const [built, setBuilt] = useState<{ key: string; uri: string } | null>(null);
-  const bump = useVaultStore((s) => s.bump);
   const [progress, setProgress] = useState(0);
   const [failed, setFailed] = useState(false);
   const [buildingNow, setBuildingNow] = useState(false);
 
-  const wantKey = useMemo(
-    () => storyVideoKey(story, { fps, fit, width: 1080, height: 1920 }),
-    [story, fps, fit]
-  );
-  const videoUri = built && built.key === wantKey ? built.uri : built?.uri ?? null;
+  // The built video is kept even when the order/settings change (staged): a
+  // reorder only rewrites the timeline, and the encode runs when Rebuild is
+  // pressed. The screen compares `built.key` with the current key to decide
+  // whether the Rebuild button should appear.
+  const videoUri = built?.uri ?? null;
 
   const onBuiltRef = useRef(onBuilt);
   onBuiltRef.current = onBuilt;
 
-  const build = useCallback(() => {
-    const s = storyRef.current;
-    const f = fpsRef.current;
-    const fitMode = fitRef.current;
-    let alive = true;
-    void (async () => {
-      await Promise.resolve();
-      if (!alive) return;
-      setBuildingNow(true);
-      setProgress(0);
-      setFailed(false);
-      try {
-        const uri = await buildStoryVideo(s, {
-          fps: f,
-          fit: fitMode,
-          width: 1080,
-          height: 1920,
-          onProgress: (p) => {
-            if (alive) setProgress(p);
-          },
-        });
-        const videoKey = storyVideoKey(s, { fps: f, fit: fitMode, width: 1080, height: 1920 });
-        onBuiltRef.current(s.key, videoKey);
-        if (alive) setBuilt({ key: videoKey, uri });
-      } catch (e) {
-        console.warn('story encode failed', e);
-        if (alive) setFailed(true);
-      } finally {
-        if (alive) setBuildingNow(false);
-      }
-    })();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      alive = false;
+      mountedRef.current = false;
     };
   }, []);
 
-  // auto-build / auto-rebuild: fires when the page becomes active OR when
-  // the story order / fps / fit changes (pin, reorder, settings)
+  const activeRef = useRef(active);
   useEffect(() => {
-    if (!active) return;
-    if (built && built.key === wantKey) return; // already built with current settings
+    activeRef.current = active;
+  }, [active]);
+
+  const buildingRef = useRef(false);
+
+  // Encode the story from the CURRENT order. Deliberately NOT tied to the
+  // story order: reorder/pin/swap/fps/fit changes are staged in the timeline and
+  // only encoded when the user presses Rebuild (keeps ordering instant and
+  // avoids re-encoding a 200+ frame video on every tap).
+  const startBuild = useCallback(() => {
+    if (buildingRef.current) return;
+    buildingRef.current = true;
     const s = storyRef.current;
     const f = fpsRef.current;
     const fitMode = fitRef.current;
-    let alive = true;
+    setBuildingNow(true);
+    setProgress(0);
+    setFailed(false);
     void (async () => {
-      await Promise.resolve();
-      if (!alive) return;
-      setBuildingNow(true);
-      setProgress(0);
-      setFailed(false);
       try {
         const uri = await buildStoryVideo(s, {
           fps: f,
@@ -343,24 +495,33 @@ function ShortPage({
           width: 1080,
           height: 1920,
           onProgress: (p) => {
-            if (alive) setProgress(p);
+            if (mountedRef.current) setProgress(p);
           },
         });
         const videoKey = storyVideoKey(s, { fps: f, fit: fitMode, width: 1080, height: 1920 });
         onBuiltRef.current(s.key, videoKey);
-        if (alive) setBuilt({ key: videoKey, uri });
+        if (mountedRef.current) setBuilt({ key: videoKey, uri });
       } catch (e) {
         console.warn('story encode failed', e);
-        if (alive) setFailed(true);
+        if (mountedRef.current) setFailed(true);
       } finally {
-        if (alive) setBuildingNow(false);
+        buildingRef.current = false;
+        if (mountedRef.current) setBuildingNow(false);
       }
     })();
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, wantKey]);
+  }, []);
+
+  // Build once when the page first becomes active (cache hit if already encoded).
+  // A staged order change does NOT re-trigger this — only a fresh page does.
+  useEffect(() => {
+    if (active && !built) startBuild();
+  }, [active, built, startBuild]);
+
+  // Manual rebuild: the Rebuild button bumps `buildTick`. Only the active page
+  // responds; scrolling to another page afterwards does not rebuild it.
+  useEffect(() => {
+    if (buildTick > 0 && activeRef.current) startBuild();
+  }, [buildTick, startBuild]);
 
   const player = useVideoPlayer(videoUri ?? null, (p) => {
     p.loop = true;
@@ -370,86 +531,44 @@ function ShortPage({
   useEffect(() => {
     if (!videoUri) return;
     const t = setInterval(() => {
-      onTimeChange(story.key, player.currentTime, player.duration);
+      safePlayer(() => onTimeChange(story.key, player.currentTime, player.duration));
     }, 300);
     return () => clearInterval(t);
   }, [videoUri, player, onTimeChange, story.key]);
 
   // apply loop
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/immutability -- imperative player API
-    player.loop = loop;
+    safeSetLoop(player, loop);
   }, [loop, player]);
 
   // play/pause
   useEffect(() => {
     if (!videoUri || !active) {
-      player.pause();
+      safePlayer(() => player.pause());
       return;
     }
-    if (paused) player.pause();
-    else void player.play();
+    if (paused) safePlayer(() => player.pause());
+    else safePlayer(() => void player.play());
   }, [paused, active, videoUri, player]);
 
   // register/unregister the player for the screen-level controls
   useEffect(() => {
     onPlayerCreated(story.key, videoUri ? player : null);
+    return () => onPlayerCreated(story.key, null);
   }, [story.key, videoUri, player, onPlayerCreated]);
-
-  const handlePinToggle = useCallback(
-    (itemId: string, pinned: boolean) => {
-      void (async () => {
-        const pins = pinned
-          ? [...story.pins, itemId]
-          : story.pins.filter((pid) => pid !== itemId);
-        await setStoryPins(story.key, pins);
-        // re-order the story: pinned frame first, then NN-chain
-        const { orderCluster } = await import('@/lib/stories');
-        const { getImageEmbeddings } = await import('@/lib/db');
-        const rows = await getImageEmbeddings();
-        const vecs = new Map<string, Float32Array>();
-        for (const r of rows) {
-          if (!r.embedding) continue;
-          vecs.set(
-            r.id,
-            new Float32Array(
-              r.embedding.buffer.slice(
-                r.embedding.byteOffset,
-                r.embedding.byteOffset + r.embedding.byteLength
-              )
-            )
-          );
-        }
-        const reordered = orderCluster(story.items, vecs, pins);
-        const updated: Story = { ...story, pins, items: reordered };
-        useStoriesStore.setState({
-          stories: useStoriesStore.getState().stories.map((s) =>
-            s.key === story.key ? updated : s
-          ),
-        });
-        bump();
-      })();
-    },
-    [story, setStoryPins, bump]
-  );
-
-  const onShare = async () => {
-    if (!videoUri) return;
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(videoUri, { mimeType: 'video/mp4', dialogTitle: story.title });
-    }
-  };
 
   return (
     <View style={[styles.page, { width, height: pageHeight }]}>
       {videoUri ? (
         <>
-          <VideoView
-            player={player}
-            contentFit="contain"
-            nativeControls={false}
-            style={StyleSheet.absoluteFill}
-          />
+          <MotionItem key={videoUri} y={0} style={StyleSheet.absoluteFill}>
+            <VideoView
+              player={player}
+              contentFit="contain"
+              nativeControls={false}
+              style={StyleSheet.absoluteFill}
+            />
+          </MotionItem>
           {buildingNow && (
             <View style={styles.buildChip}>
               <Text style={styles.buildChipText}>
@@ -464,9 +583,14 @@ function ShortPage({
             <>
               <Ionicons name="alert-circle-outline" size={36} color={colors.danger} />
               <Text style={styles.hintText}>Could not build this story</Text>
+              <Pressable style={styles.retryBtn} onPress={startBuild}>
+                <Ionicons name="refresh" size={14} color={colors.accent} />
+                <Text style={styles.rebuildText}>Try again</Text>
+              </Pressable>
             </>
           ) : (
             <>
+              <StoryPlayerSkeleton width={width} height={pageHeight * 0.6} />
               <Text style={styles.progressText}>
                 {progress > 0 ? `${Math.round(progress * 100)}%` : '…'}
               </Text>
@@ -479,7 +603,7 @@ function ShortPage({
       {/* tap layer for pause/play — under the overlays so header buttons stay tappable */}
       <Pressable style={StyleSheet.absoluteFill} onPress={onTogglePause} />
       <View pointerEvents="box-none" style={styles.overlayTop}>
-        <Pressable hitSlop={12} onPress={() => router.back()} style={styles.headerBtn}>
+        <Pressable hitSlop={12} onPress={() => goBack('/stories')} style={styles.headerBtn}>
           <Ionicons name="arrow-back" size={24} color="#fff" />
         </Pressable>
         <View style={styles.headerCenter}>
@@ -490,9 +614,17 @@ function ShortPage({
             {story.items.length} images · {fps} img/s
           </Text>
         </View>
-        <Pressable hitSlop={10} onPress={() => void onShare()} style={styles.headerBtn}>
+        <Pressable hitSlop={10} onPress={onMerge} style={styles.headerBtn}>
+          <Ionicons name="git-merge-outline" size={22} color={colors.accent} />
+        </Pressable>
+        <Pressable
+          hitSlop={10}
+          onPress={onExport}
+          disabled={!videoUri}
+          style={styles.headerBtn}
+        >
           <Ionicons
-            name={videoUri ? 'share-social-outline' : 'hourglass-outline'}
+            name={videoUri ? 'download-outline' : 'hourglass-outline'}
             size={22}
             color={videoUri ? colors.accent : colors.textMuted}
           />
@@ -506,6 +638,10 @@ function ShortPage({
     </View>
   );
 }
+
+/** Memoized so the 300 ms playback poll (which only affects the scrubber/ribbon)
+ *  doesn't re-render every story page. */
+const ShortPage = memo(ShortPageImpl);
 
 /** Fixed scrubber row: seek slider + loop toggle + rebuild button */
 function ScrubberRow({
@@ -582,7 +718,7 @@ function ScrubberRow({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   screen: { flex: 1, backgroundColor: '#000' },
   headerSafe: { backgroundColor: colors.bg },
   header: {
@@ -699,5 +835,17 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   buildChipText: { color: colors.accent, fontSize: 11, fontWeight: '700' },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.accentDim,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    marginTop: 4,
+  },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

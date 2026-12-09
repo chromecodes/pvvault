@@ -1,9 +1,28 @@
 import QuickCrypto from 'react-native-quick-crypto';
 import { Buffer } from 'buffer';
-import { getDb, getImageEmbeddings, getStoryPins, getSavedStoryOrder } from './db';
+import {
+  getDb,
+  getImageEmbeddings,
+  getStoryPins,
+  getSavedStoryOrder,
+  getSavedStoryOrderByOverlap,
+  getMergeRows,
+} from './db';
+import {
+  PIN_SIMILARITY,
+  dot,
+  orderClusterWithGroups,
+  reorderWithinGroups,
+} from './story-order';
 import type { Story, VaultItem } from './types';
 
 export type { Story };
+export {
+  PIN_SIMILARITY,
+  orderCluster,
+  orderClusterWithGroups,
+  reorderWithinGroups,
+} from './story-order';
 
 /**
  * Smart story grouping.
@@ -16,20 +35,12 @@ export type { Story };
  * subjects, objects, texture and style, so clusters read as scenes/moments.
  */
 
-const MAX_CLUSTER_INPUT = 1000;
-/** Cosine similarity cut-off for pinned reference frames (0.9 = very similar) */
-export const PIN_SIMILARITY = 0.9; // pairwise O(n²) guard — optimize with ANN later
+const MAX_CLUSTER_INPUT = 1000; // pairwise O(n²) guard — optimize with ANN later
 
-function storyKeyOf(memberIds: string[]): string {
+export function storyKeyOf(memberIds: string[]): string {
   const hash = QuickCrypto.createHash('sha1');
   hash.update(Buffer.from([...memberIds].sort().join(',')));
   return hash.digest('hex').slice(0, 16);
-}
-
-function dot(a: Float32Array, b: Float32Array): number {
-  let s = 0;
-  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
-  return s;
 }
 
 class UnionFind {
@@ -52,100 +63,16 @@ class UnionFind {
   }
 }
 
-/** Most "central" member: highest average similarity to the rest of the pool. */
-function mostCentral(
-  pool: Map<string, VaultItem>,
-  vecs: Map<string, Float32Array>
-): string {
-  let bestId = '';
-  let bestScore = -Infinity;
-  const ids = [...pool.keys()];
-  for (const a of ids) {
-    const va = vecs.get(a)!;
-    let sum = 0;
-    for (const b of ids) {
-      if (b === a) continue;
-      sum += dot(va, vecs.get(b)!);
-    }
-    const score = sum / Math.max(1, ids.length - 1);
-    if (score > bestScore) {
-      bestScore = score;
-      bestId = a;
-    }
-  }
-  return bestId;
-}
-
-/** Greedy NN-chain: pins first (in order), then walk to the closest unplaced image.
- *  When a pin exists, only images with >= 0.9 cosine similarity to the pinned
- *  image are included in the story (the pin defines the visual anchor). */
-export function orderCluster(
-  members: VaultItem[],
-  vecs: Map<string, Float32Array>,
-  pins: string[]
-): VaultItem[] {
-  const remaining = new Map(members.map((m) => [m.id, m]));
-  const result: VaultItem[] = [];
-  const place = (id: string | undefined) => {
-    if (!id) return;
-    const m = remaining.get(id);
-    if (!m) return;
-    result.push(m);
-    remaining.delete(id);
-  };
-
-  // If pins exist, filter members to only those >= PIN_SIMILARITY of any pin
-  let pool = members;
-  if (pins.length > 0) {
-    const pinVecs = pins.map((p) => vecs.get(p)).filter(Boolean) as Float32Array[];
-    pool = members.filter((m) => {
-      if (pins.includes(m.id)) return true; // always keep pinned items
-      const v = vecs.get(m.id);
-      if (!v) return false;
-      return pinVecs.some((pv) => dot(pv, v) >= PIN_SIMILARITY);
-    });
-  }
-
-  const poolIds = new Set(pool.map((m) => m.id));
-  const poolMap = new Map(pool.map((m) => [m.id, m]));
-
-  for (const p of pins) place(p);
-  if (result.length === 0) place(mostCentral(poolMap, vecs));
-
-  while (remaining.size > 0) {
-    // Only consider items still in the pool
-    const last = result[result.length - 1];
-    const lastVec = vecs.get(last.id)!;
-    let bestId = '';
-    let bestSim = -Infinity;
-    for (const [id] of remaining) {
-      if (!poolIds.has(id)) continue;
-      const s = dot(lastVec, vecs.get(id)!);
-      if (s > bestSim) {
-        bestSim = s;
-        bestId = id;
-      }
-    }
-    if (bestId === '' || bestSim < 0.3) {
-      // Try most central from pool
-      const central = mostCentral(poolMap, vecs);
-      if (central && remaining.has(central)) {
-        place(central);
-      } else {
-        break; // nothing left in pool
-      }
-    } else {
-      place(bestId);
-    }
-  }
-  return result;
-}
-
 const ITEM_COLS =
-  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id';
+  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id, meta_json';
 
-/** Cluster all embedded images into stories. threshold: cosine sim cut-off. */
-export async function buildStories(threshold: number): Promise<Story[]> {
+/** Cluster all embedded images into stories.
+ *  threshold: cosine sim cut-off for grouping.
+ *  pinSimilarity: cosine sim cut-off for keeping frames around pinned references. */
+export async function buildStories(
+  threshold: number,
+  pinSimilarity: number = PIN_SIMILARITY
+): Promise<Story[]> {
   const db = await getDb();
   const items = await db.getAllAsync<VaultItem>(
     `SELECT ${ITEM_COLS} FROM items WHERE type = 'image' AND embedding IS NOT NULL
@@ -156,9 +83,10 @@ export async function buildStories(threshold: number): Promise<Story[]> {
   const n = Math.min(items.length, MAX_CLUSTER_INPUT);
   const used = items.slice(0, n);
   const rows = await getImageEmbeddings();
+  const rowById = new Map(rows.map((r) => [r.id, r]));
   const vecs = new Map<string, Float32Array>();
   for (let i = 0; i < n; i++) {
-    const row = rows.find((r) => r.id === used[i].id);
+    const row = rowById.get(used[i].id);
     if (!row?.embedding) continue;
     vecs.set(
       used[i].id,
@@ -191,25 +119,72 @@ export async function buildStories(threshold: number): Promise<Story[]> {
     clusters.set(root, list);
   }
 
+  // User merges: clusters whose members share a merge group are forced into one
+  // story, regardless of the similarity threshold. Prior merges are folded in
+  // transitively (a union over clusters per group id).
+  let groups: VaultItem[][] = [...clusters.values()];
+  const mergeRows = await getMergeRows();
+  if (mergeRows.length > 0) {
+    const itemCluster = new Map<string, number>();
+    groups.forEach((members, idx) => members.forEach((m) => itemCluster.set(m.id, idx)));
+    const parent = groups.map((_, i) => i);
+    const find = (x: number): number => {
+      while (parent[x] !== x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    };
+    const byGroup = new Map<string, number>();
+    for (const row of mergeRows) {
+      const idx = itemCluster.get(row.item_id);
+      if (idx === undefined) continue;
+      const prev = byGroup.get(row.group_id);
+      if (prev === undefined) byGroup.set(row.group_id, idx);
+      else if (prev !== idx) parent[find(prev)] = find(idx);
+    }
+    const merged = new Map<number, VaultItem[]>();
+    groups.forEach((members, idx) => {
+      const root = find(idx);
+      const list = merged.get(root) ?? [];
+      list.push(...members);
+      merged.set(root, list);
+    });
+    groups = [...merged.values()];
+  }
+
   const stories: Story[] = [];
   let index = 1;
-  for (const [, members] of [...clusters.entries()].sort((a, b) => b[1].length - a[1].length)) {
+  for (const members of [...groups].sort((a, b) => b.length - a.length)) {
     if (members.length < 2) continue;
-    const key = storyKeyOf(members.map((m) => m.id));
-    const pins = (await getStoryPins(key)).filter((p) => members.some((m) => m.id === p));
+    const memberIds = members.map((m) => m.id);
+    const key = storyKeyOf(memberIds);
+    const inMembers = (p: string) => members.some((m) => m.id === p);
 
-    // a manually reordered sequence (if saved) is authoritative
-    const saved = await getSavedStoryOrder(key);
-    let ordered: VaultItem[] | null = null;
-    if (saved && saved.length === members.length) {
-      const byId = new Map(members.map((m) => [m.id, m]));
-      if (saved.every((id) => byId.has(id))) {
-        ordered = saved.map((id) => byId.get(id)!);
+    // The exact key wins. When membership changed, the old key is orphaned: find
+    // the best-overlapping saved order and adopt BOTH the order and that same
+    // generation's pins from it (so references survive imports/deletes).
+    let pins = (await getStoryPins(key)).filter(inMembers);
+    let savedIds = await getSavedStoryOrder(key);
+    if (!savedIds) {
+      const match = await getSavedStoryOrderByOverlap(memberIds);
+      if (match) {
+        savedIds = match.ids;
+        if (pins.length === 0) pins = (await getStoryPins(match.key)).filter(inMembers);
       }
     }
-    if (!ordered) ordered = orderCluster(members, vecs, pins);
 
-    stories.push({ key, title: `Story ${index}`, items: ordered, pins });
+    // Groups (and their reference heads) always come from the algorithm; a saved
+    // manual order may only reorder frames *within* their group, so references
+    // keep precedence over the frames they anchor.
+    const { items: ordered, groupStarts } = orderClusterWithGroups(members, vecs, pins, pinSimilarity);
+    // Similarity decides each frame's reference group (a frame similar to two
+    // references is in the group of the one it matches most). The saved manual
+    // order may only reshuffle frames *within* their group, so that grouping is
+    // never broken by a reorder or a rebuild.
+    const items = savedIds ? reorderWithinGroups(ordered, groupStarts, savedIds, pins) : ordered;
+
+    stories.push({ key, title: `Story ${index}`, members, items, groupStarts, pins });
     index++;
   }
   return stories;

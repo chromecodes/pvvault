@@ -1,139 +1,212 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { FlashList } from '@shopify/flash-list';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from '@/components/Thumb';
+import { StoriesSkeleton } from '@/components/Skeleton';
+import { ScreenHeader, HeaderIconButton } from '@/components/ScreenHeader';
+import { MotionItem, MotionPressable } from '@/components/motion';
+import { ExportSheet } from '@/components/ExportSheet';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
-import { colors, spacing } from '@/lib/theme';
+import { colors, radius, shadow, spacing, createThemedStyles} from '@/lib/theme';
 import type { Story } from '@/lib/types';
 
 /** Smart story groups: clusters of visually-related images, ordered to flow. */
 export default function StoriesScreen() {
   const dataVersion = useVaultStore((s) => s.dataVersion);
+  useVaultStore((s) => s.appearanceVersion);
   const storyThreshold = useVaultStore((s) => s.storyThreshold);
+  const storyPinSimilarity = useVaultStore((s) => s.storyPinSimilarity);
   const stories = useStoriesStore((s) => s.stories);
   const building = useStoriesStore((s) => s.building);
   const rebuild = useStoriesStore((s) => s.rebuild);
+  const [exportStory, setExportStory] = useState<Story | null>(null);
 
+  // Rebuild ONLY when the Stories page is opened (focused) — not on slider
+  // movement or while it's mounted in the background. The store skips the work
+  // when nothing changed (same settings + same vault), so opening the page is a
+  // cache hit unless a setting or the vault actually changed.
+  const thresholdRef = useRef(storyThreshold);
+  const pinRef = useRef(storyPinSimilarity);
+  const versionRef = useRef(dataVersion);
   useEffect(() => {
-    void rebuild(storyThreshold);
-  }, [dataVersion, storyThreshold, rebuild]);
+    thresholdRef.current = storyThreshold;
+    pinRef.current = storyPinSimilarity;
+    versionRef.current = dataVersion;
+  }, [storyThreshold, storyPinSimilarity, dataVersion]);
+
+  useFocusEffect(
+    useCallback(() => {
+      // Let the navigation transition finish before doing any clustering work.
+      const frame = requestAnimationFrame(() => {
+        void rebuild(thresholdRef.current, pinRef.current, versionRef.current);
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [rebuild])
+  );
 
   return (
     <View style={styles.screen}>
-      <SafeAreaView edges={['top']} style={styles.headerSafe}>
-        <View style={styles.header}>
-          <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerTitle}>Stories</Text>
-            <Text style={styles.headerCount}>
-              {building
-                ? 'grouping…'
-                : `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · grouped by similarity`}
-            </Text>
-          </View>
-          <Pressable
-            hitSlop={10}
-            onPress={() => void rebuild(storyThreshold)}
-            style={styles.headerBtn}
-          >
-            <Ionicons
-              name={building ? 'hourglass-outline' : 'refresh-outline'}
-              size={22}
-              color={colors.text}
-            />
-          </Pressable>
-        </View>
-      </SafeAreaView>
+      <ScreenHeader
+        title="Stories"
+        subtitle={
+          building
+            ? 'Grouping by similarity…'
+            : `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · grouped by similarity`
+        }
+        actions={
+          <HeaderIconButton
+            icon={building ? 'hourglass-outline' : 'refresh-outline'}
+            onPress={() => void rebuild(storyThreshold, storyPinSimilarity, dataVersion, true)}
+            round
+          />
+        }
+      />
 
       <FlashList
         data={stories}
         keyExtractor={(s) => s.key}
-        numColumns={3}
-        renderItem={({ item }) => <StoryCard story={item} />}
+        numColumns={2}
+        renderItem={({ item, index }) => (
+          <MotionItem index={index}>
+            <StoryCard story={item} onExport={setExportStory} />
+          </MotionItem>
+        )}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          building ? null : (
+          building ? (
+            <StoriesSkeleton />
+          ) : (
             <View style={styles.empty}>
-              <Ionicons name="film-outline" size={44} color={colors.textMuted} />
+              <View style={styles.emptyIcon}>
+                <Ionicons name="film-outline" size={40} color={colors.accent} />
+              </View>
               <Text style={styles.emptyTitle}>No stories yet</Text>
               <Text style={styles.emptyText}>
                 Import more images — visually related shots (same place, subject, or style) are
-                grouped into stories automatically. Adjust the grouping in Settings → Stories.
+                grouped into stories automatically. Adjust grouping in Settings → Stories.
               </Text>
             </View>
           )
         }
       />
+
+      {exportStory && (
+        <ExportSheet
+          visible
+          story={exportStory}
+          onClose={() => setExportStory(null)}
+        />
+      )}
     </View>
   );
 }
 
-function StoryCard({ story }: { story: Story }) {
+function StoryCard({ story, onExport }: { story: Story; onExport: (s: Story) => void }) {
   const cover = story.items[0];
   return (
-    <Pressable
-      style={({ pressed }) => [styles.card, pressed && { opacity: 0.75, transform: [{ scale: 0.98 }] }]}
+    <MotionPressable
+      style={styles.card}
       onPress={() => router.push(`/story/${story.key}`)}
+      onLongPress={() => onExport(story)}
+      accessibilityLabel={story.title}
     >
-      <View style={styles.cardThumbWrap}>
-        <Thumb item={cover} radius={12} style={styles.cardThumb} showDuration={false} />
-        <View style={styles.countBadge}>
-          <Text style={styles.countText}>{story.items.length}</Text>
+      <View style={styles.cardCover}>
+        <Thumb item={cover} radius={0} style={StyleSheet.absoluteFill} showDuration={false} />
+
+        <View style={styles.cardTop}>
+          {story.pins.length > 0 && (
+            <View style={styles.pinBadge}>
+              <Ionicons name="pin" size={11} color={colors.accent} />
+              <Text style={styles.pinText}>{story.pins.length}</Text>
+            </View>
+          )}
+          <Pressable
+            hitSlop={8}
+            style={({ pressed }) => [styles.exportBtn, pressed && { opacity: 0.6 }]}
+            onPress={() => onExport(story)}
+          >
+            <Ionicons name="download-outline" size={15} color="#fff" />
+          </Pressable>
         </View>
-        {story.pins.length > 0 && (
-          <View style={styles.pinBadge}>
-            <Ionicons name="pin" size={11} color={colors.accent} />
-          </View>
-        )}
+
+        <View style={styles.cardFooter}>
+          <Text numberOfLines={1} style={styles.cardTitle}>
+            {story.title}
+          </Text>
+          <Text style={styles.cardSub}>{story.items.length} frames</Text>
+        </View>
       </View>
-      <Text numberOfLines={1} style={styles.cardTitle}>
-        {story.title}
-      </Text>
-    </Pressable>
+    </MotionPressable>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   screen: { flex: 1, backgroundColor: colors.bg },
-  headerSafe: { backgroundColor: colors.bg },
-  header: {
+  listContent: { paddingHorizontal: spacing.md, paddingBottom: 32, paddingTop: spacing.xs },
+  card: {
+    flex: 1,
+    margin: spacing.xs,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    backgroundColor: colors.surface,
+    ...shadow.card,
+  },
+  cardPressed: { opacity: 0.85, transform: [{ scale: 0.985 }] },
+  cardCover: { width: '100%', aspectRatio: 3 / 4, backgroundColor: colors.surfaceElevated },
+  cardTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.md,
-    gap: spacing.md,
+    justifyContent: 'space-between',
+    padding: spacing.sm,
   },
-  headerTitleWrap: { flex: 1 },
-  headerTitle: { color: colors.text, fontSize: 22, fontWeight: '700' },
-  headerCount: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-  headerBtn: { width: 34, alignItems: 'center' },
-  listContent: { paddingHorizontal: spacing.md, paddingBottom: 32 },
-  card: { flex: 1, padding: spacing.xs, alignItems: 'center' },
-  cardThumbWrap: { width: '100%', aspectRatio: 1 },
-  cardThumb: { width: '100%', height: '100%' },
-  countBadge: {
-    position: 'absolute',
-    right: 8,
-    bottom: 8,
-    backgroundColor: 'rgba(11,14,19,0.85)',
-    borderRadius: 8,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  countText: { color: colors.text, fontSize: 11, fontWeight: '700' },
   pinBadge: {
-    position: 'absolute',
-    left: 8,
-    top: 8,
-    backgroundColor: 'rgba(11,14,19,0.85)',
-    borderRadius: 8,
-    padding: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(11,14,19,0.8)',
+    borderRadius: radius.pill,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
   },
-  cardTitle: { color: colors.text, fontSize: 12, fontWeight: '600', marginTop: 6 },
-  empty: { alignItems: 'center', paddingTop: 110, paddingHorizontal: 40, gap: 10 },
-  emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '600' },
+  pinText: { color: colors.accent, fontSize: 10, fontWeight: '800' },
+  exportBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(11,14,19,0.7)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.15)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardFooter: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: 'rgba(11,14,19,0.78)',
+    gap: 1,
+  },
+  cardTitle: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  cardSub: { color: 'rgba(255,255,255,0.7)', fontSize: 11 },
+  empty: { alignItems: 'center', paddingTop: 80, paddingHorizontal: 40, gap: 10 },
+  emptyIcon: {
+    width: 72,
+    height: 72,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentDim,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.xs,
+  },
+  emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '700' },
   emptyText: { color: colors.textMuted, fontSize: 13, textAlign: 'center', lineHeight: 19 },
 });
