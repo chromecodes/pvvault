@@ -23,6 +23,14 @@ versioning is [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **On-device diagnostics flight recorder** — Settings → Diagnostics: a rolling
+  activity log (screen navigation, gallery/folder/story load timings, import
+  queue transitions, app lifecycle, low-memory warnings, JS-timer heartbeat
+  gaps, and crash traces) persisted in the encrypted DB (schema v11) and
+  exportable via Copy or Share. Built to trace the intermittent gray screen.
+- **Stuck-loading detection** — gallery and folder loads log start/end/fail
+  with durations and warn when a load stays unresolved past 8s; the Stories
+  screen logs its focus rAF scheduling, exposing stalled JS-timer callbacks.
 - **Update prompt on open** — the launch update check now fires earlier and
   re-checks on every return to the foreground; when a newer standalone APK is
   available, a slide-up sheet shows the release notes (changelog) with a

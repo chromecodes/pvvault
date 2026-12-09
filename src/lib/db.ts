@@ -18,7 +18,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 10;
+const DB_VERSION = 11;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -173,7 +173,68 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       );
     `);
   }
+  if (current < 11) {
+    // On-device diagnostics flight recorder (see src/lib/diag-log.ts).
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS diag_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        lvl TEXT NOT NULL,
+        tag TEXT NOT NULL,
+        msg TEXT NOT NULL,
+        route TEXT,
+        data TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_diag_ts ON diag_log(ts);
+    `);
+  }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
+}
+
+// ---------- diagnostics log ----------
+
+export interface DiagRow {
+  id: number;
+  ts: number;
+  lvl: string;
+  tag: string;
+  msg: string;
+  route: string | null;
+  data: string | null;
+}
+
+export async function insertDiagRows(
+  rows: { ts: number; lvl: string; tag: string; msg: string; route?: string; data?: Record<string, unknown> }[]
+): Promise<void> {
+  if (rows.length === 0) return;
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    for (const r of rows) {
+      await db.runAsync(
+        'INSERT INTO diag_log (ts, lvl, tag, msg, route, data) VALUES (?, ?, ?, ?, ?, ?)',
+        [r.ts, r.lvl, r.tag, r.msg, r.route ?? null, r.data ? JSON.stringify(r.data) : null]
+      );
+    }
+  });
+}
+
+export async function recentDiag(limit: number): Promise<DiagRow[]> {
+  const db = await getDb();
+  // Newest last for chronological reading.
+  return db.getAllAsync<DiagRow>(
+    `SELECT id, ts, lvl, tag, msg, route, data FROM
+       (SELECT * FROM diag_log ORDER BY id DESC LIMIT ?)
+     ORDER BY id ASC`,
+    [limit]
+  );
+}
+
+export async function pruneDiag(keep: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `DELETE FROM diag_log WHERE id <= (SELECT MAX(id) FROM diag_log) - ?`,
+    [keep]
+  );
 }
 
 // ---------- sorting (whitelisted, injection-safe) ----------

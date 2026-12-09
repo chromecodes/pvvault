@@ -12,8 +12,10 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
+import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
+import { exportDiagnostics } from '@/lib/diag-log';
 import { BACKUP_MIME, exportVaultBackup, restoreVaultBackup } from '@/lib/backup';
 import { checkForAppUpdate, downloadAndApplyAppUpdate, getUpdateStatus } from '@/lib/updates';
 import {
@@ -94,6 +96,43 @@ export default function SettingsScreen() {
   const apkUpdateUrl = useVaultStore((s) => s.apkUpdateUrl);
   const setApkUpdateUrl = useVaultStore((s) => s.setApkUpdateUrl);
   const [urlModalVisible, setUrlModalVisible] = useState(false);
+  const [diagBusy, setDiagBusy] = useState<'copy' | 'share' | null>(null);
+  const [diagMessage, setDiagMessage] = useState<string | null>(null);
+
+  const exportDiagText = async (): Promise<string> => {
+    const text = await exportDiagnostics();
+    return `PVVault diagnostics export\n\n${text}`;
+  };
+
+  const onCopyDiag = async () => {
+    setDiagBusy('copy');
+    try {
+      const text = await exportDiagText();
+      await Clipboard.setStringAsync(text);
+      setDiagMessage(`Copied ${text.split('\n').length - 2} log lines to clipboard`);
+    } catch (e) {
+      setDiagMessage(String(e instanceof Error ? e.message : e));
+    } finally {
+      setDiagBusy(null);
+    }
+  };
+
+  const onShareDiag = async () => {
+    setDiagBusy('share');
+    try {
+      const text = await exportDiagText();
+      const file = new File(Paths.cache, 'pvvault-diag.log');
+      await file.write(text);
+      await Sharing.shareAsync(file.uri, {
+        mimeType: 'text/plain',
+        dialogTitle: 'PVVault diagnostics log',
+      });
+    } catch (e) {
+      setDiagMessage(String(e instanceof Error ? e.message : e));
+    } finally {
+      setDiagBusy(null);
+    }
+  };
 
   const refreshCoverage = () => {
     void embeddingCoverage().then(setCoverage);
@@ -729,6 +768,40 @@ export default function SettingsScreen() {
               <Ionicons name="shield-checkmark-outline" size={14} color={colors.textMuted} />
               <Text style={styles.updateRuntime}>Allow installing unknown apps…</Text>
             </Pressable>
+          </Section>
+
+          <Section title="Diagnostics" icon="terminal-outline">
+            <Text style={styles.sectionText}>
+              A rolling activity log of screens, loads, imports, timers and errors — kept on this
+              device only. Share it after a gray screen or crash so the cause can be traced.
+            </Text>
+            {diagMessage ? <Text style={styles.updateMessage}>{diagMessage}</Text> : null}
+            <View style={styles.updateActions}>
+              <Pressable
+                style={[styles.secondaryBtn, diagBusy !== null && styles.optionDisabled]}
+                onPress={() => void onCopyDiag()}
+                disabled={diagBusy !== null}
+              >
+                {diagBusy === 'copy' ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : (
+                  <Ionicons name="copy-outline" size={16} color={colors.accent} />
+                )}
+                <Text style={styles.secondaryBtnText}>Copy log</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.secondaryBtn, diagBusy !== null && styles.optionDisabled]}
+                onPress={() => void onShareDiag()}
+                disabled={diagBusy !== null}
+              >
+                {diagBusy === 'share' ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : (
+                  <Ionicons name="share-outline" size={16} color={colors.accent} />
+                )}
+                <Text style={styles.secondaryBtnText}>Share log file</Text>
+              </Pressable>
+            </View>
           </Section>
 
           {/* Danger zone */}

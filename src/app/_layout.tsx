@@ -3,7 +3,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { useEffect, useMemo, useState } from 'react';
 import { AppState, Pressable, Text, View } from 'react-native';
-import { Stack, ThemeProvider, type ErrorBoundaryProps } from 'expo-router';
+import { Stack, ThemeProvider, usePathname, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { usePreventScreenCapture } from 'expo-screen-capture';
@@ -14,6 +14,7 @@ import { loadPrefs, useVaultStore } from '@/lib/store';
 import { backfillEmbeddings } from '@/lib/embeddings';
 import { checkForApkUpdate } from '@/lib/apk-updates';
 import { resumeQueue } from '@/lib/import-queue';
+import { diag, initDiagnostics, setDiagRoute } from '@/lib/diag-log';
 import { AppLock } from '@/components/AppLock';
 import { ImportQueueBanner } from '@/components/ImportQueueBanner';
 import { UpdatePromptSheet } from '@/components/UpdatePromptSheet';
@@ -24,6 +25,13 @@ SplashScreen.preventAutoHideAsync();
 export default function RootLayout() {
   // FLAG_SECURE: no screenshots, no screen recording, blank recents preview.
   usePreventScreenCapture();
+
+  // Flight recorder: track which screen the user is on (attached to every
+  // diagnostic entry, so a crash report names the screen it happened on).
+  const pathname = usePathname();
+  useEffect(() => {
+    setDiagRoute(pathname || '(root)');
+  }, [pathname]);
 
   const [ready, setReady] = useState(false);
   const [locked, setLocked] = useState(true);
@@ -50,11 +58,13 @@ export default function RootLayout() {
       try {
         ensureVaultDirs();
         await getDb(); // opens SQLCipher DB, verifies key, migrates schema
+        await initDiagnostics(); // flight recorder: heartbeats, lifecycle, crashes
         await migrateEncryptedFilesToPlain(); // one-time: legacy AES files -> originals
         await loadPrefs();
         // Restart any background zip imports left unfinished by a previous run.
         void resumeQueue();
       } catch (e) {
+        diag.error('boot', `vault init failed: ${e instanceof Error ? e.message : String(e)}`);
         console.error('Vault init failed:', e);
       }
       setReady(true);

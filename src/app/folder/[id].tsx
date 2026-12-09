@@ -29,6 +29,7 @@ import {
 } from '@/lib/db';
 import { importAssets, deleteItemFiles, type ImportProgress } from '@/lib/vault';
 import { enqueueZipFiles } from '@/lib/import-queue';
+import { diag, diagSpan } from '@/lib/diag-log';
 import { colors, spacing, createThemedStyles} from '@/lib/theme';
 import type { Folder, VaultItem } from '@/lib/types';
 
@@ -66,18 +67,29 @@ export default function FolderScreen() {
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const [f, subs, counts, folderItems] = await Promise.all([
-        getFolder(folderId),
-        listFolders(folderId),
-        folderItemCounts(),
-        listItemsInFolder(folderId, 'dateAdded', 'desc'),
-      ]);
-      if (!alive) return;
-      setFolder(f);
-      setSubfolders(subs);
-      setSubCounts(counts);
-      setItems(folderItems);
-      setLoading(false);
+      try {
+        const [f, subs, counts, folderItems] = await diagSpan(
+          'folder-load',
+          `folder ${folderId}`,
+          { dataVersion },
+          async () =>
+            await Promise.all([
+              getFolder(folderId),
+              listFolders(folderId),
+              folderItemCounts(),
+              listItemsInFolder(folderId, 'dateAdded', 'desc'),
+            ])
+        );
+        if (!alive) return;
+        setFolder(f);
+        setSubfolders(subs);
+        setSubCounts(counts);
+        setItems(folderItems);
+        setLoading(false);
+      } catch (e) {
+        diag.error('folder-load', `folder ${folderId} load failed: ${String(e)}`);
+        if (alive) setLoading(false);
+      }
     })();
     return () => {
       alive = false;

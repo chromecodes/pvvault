@@ -5,6 +5,7 @@ import { getDb } from './db';
 import { backfillEmbeddings, embeddingCoverage } from './embeddings';
 import { ImportAbortedError, importZip, isZipFile } from './vault';
 import { useVaultStore } from './store';
+import { diag } from './diag-log';
 import type { ImportProgress } from './types';
 
 /**
@@ -320,6 +321,7 @@ async function processJob(row: QueueRow): Promise<void> {
   }
 
   await patchJob(row.id, { status: 'running', imported: 0, skipped: 0, failed: 0, error: null });
+  diag.info('queue', `job start: ${row.name}`, { jobId: row.id, sizeBytes: row.size_bytes });
   setLive({ jobId: row.id, jobName: row.name, done: 0, total: 0, currentFile: null, phase: 'extract' });
   await useImportQueueStore.getState().refresh();
 
@@ -381,6 +383,7 @@ async function processJob(row: QueueRow): Promise<void> {
     if (cancelRequested.has(row.id)) {
       cancelRequested.delete(row.id);
       await patchJob(row.id, { status: 'canceled', error: null });
+      diag.info('queue', `job canceled: ${row.name}`, { jobId: row.id });
     } else {
       await patchJob(row.id, {
         status: 'done',
@@ -389,13 +392,24 @@ async function processJob(row: QueueRow): Promise<void> {
         failed: summary.failed,
         error: null,
       });
+      diag.info('queue', `job done: ${row.name}`, {
+        jobId: row.id,
+        imported: summary.imported,
+        skipped: summary.skipped,
+        failed: summary.failed,
+      });
     }
   } catch (e) {
     if (e instanceof ImportAbortedError || cancelRequested.has(row.id)) {
       cancelRequested.delete(row.id);
       await patchJob(row.id, { status: 'canceled', error: null });
+      diag.info('queue', `job canceled (abort): ${row.name}`, { jobId: row.id });
     } else {
       console.warn('zip import failed', row.name, e);
+      diag.error('queue', `job failed: ${row.name}`, {
+        jobId: row.id,
+        error: e instanceof Error ? e.message : String(e),
+      });
       await patchJob(row.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) });
     }
   } finally {
@@ -422,6 +436,7 @@ async function processJob(row: QueueRow): Promise<void> {
  * makes backfillEmbeddings a no-op.
  */
 async function runEmbeddingSweep(): Promise<void> {
+  diag.info('queue', 'indexing sweep start (all archives imported)');
   setLive({ jobId: '', jobName: 'All archives', done: 0, total: 0, currentFile: null, phase: 'embed' });
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -432,8 +447,9 @@ async function runEmbeddingSweep(): Promise<void> {
       if (coverage.embedded >= coverage.total) break;
       await sleep(2000);
     }
+    diag.info('queue', 'indexing sweep end');
   } catch (e) {
-    console.warn('embedding backfill failed', e);
+    diag.error('queue', `indexing sweep failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   setLive(null);
   useVaultStore.getState().bump();

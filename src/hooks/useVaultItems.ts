@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { listItems } from '@/lib/db';
+import { diag, diagSpan } from '@/lib/diag-log';
 import { useVaultStore } from '@/lib/store';
 import type { MediaType, VaultItem } from '@/lib/types';
 
@@ -13,7 +14,11 @@ export function useVaultItems(type: MediaType): { items: VaultItem[]; loading: b
 
   useEffect(() => {
     let cancelled = false;
-    listItems(type, sortField, sortDir)
+    // Flight-recorder: a `start` without a matching `end` in the exported log
+    // is the fingerprint of the stuck-loading gray screen.
+    diagSpan('gallery-load', `list ${type}`, { dataVersion, sortField, sortDir }, () =>
+      listItems(type, sortField, sortDir)
+    )
       .then((rows) => {
         if (cancelled) return;
         setItems(rows);
@@ -27,6 +32,20 @@ export function useVaultItems(type: MediaType): { items: VaultItem[]; loading: b
       cancelled = true;
     };
   }, [type, sortField, sortDir, dataVersion]);
+
+  // Permanent-skeleton detector: if a load is still unresolved after 8s,
+  // record it — cleanup clears the timer on resolution or re-run.
+  useEffect(() => {
+    if (!loading) return;
+    const t = setTimeout(() => {
+      diag.warn('gallery-load', 'still loading after 8s', {
+        type,
+        dataVersion,
+        items: items.length,
+      });
+    }, 8000);
+    return () => clearTimeout(t);
+  }, [loading, dataVersion, type, items.length]);
 
   return { items, loading };
 }

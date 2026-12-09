@@ -9,6 +9,7 @@ import { ScreenHeader, HeaderIconButton } from '@/components/ScreenHeader';
 import { MotionItem, MotionPressable } from '@/components/motion';
 import { ExportSheet } from '@/components/ExportSheet';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
+import { diag } from '@/lib/diag-log';
 import { colors, radius, shadow, spacing, createThemedStyles} from '@/lib/theme';
 import type { Story } from '@/lib/types';
 
@@ -39,8 +40,17 @@ export default function StoriesScreen() {
   useFocusEffect(
     useCallback(() => {
       // Let the navigation transition finish before doing any clustering work.
+      // The rAF probe logs scheduled vs fired — on Android, JS-timer-driven
+      // callbacks (rAF included) can stall while the activity is paused, and a
+      // stalled rAF here means rebuild never runs (stuck skeletons).
+      diag.info('stories', 'focus: rAF scheduled');
       const frame = requestAnimationFrame(() => {
-        void rebuild(thresholdRef.current, pinRef.current, versionRef.current);
+        diag.info('stories', 'rAF fired → rebuild', {
+          version: versionRef.current,
+        });
+        void rebuild(thresholdRef.current, pinRef.current, versionRef.current).catch((e) => {
+          diag.error('stories', `rebuild failed: ${e instanceof Error ? e.message : String(e)}`);
+        });
       });
       return () => cancelAnimationFrame(frame);
     }, [rebuild])
