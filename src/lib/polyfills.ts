@@ -7,3 +7,4 @@ install();
 if (!(globalThis as any).Buffer) {
   (globalThis as any).Buffer = Buffer;
 }
+

@@ -1,12 +1,22 @@
-import { File, Directory, Paths, FileMode } from 'expo-file-system';
+import { Buffer } from 'buffer';
+import { File, Directory, Paths, FileMode, type FileHandle } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
-import { unzipSync } from 'fflate';
+import { Unzip, UnzipInflate } from 'fflate';
 import { dimsFromBytes } from './imageDims';
+import {
+  baseName,
+  exifDimensions,
+  extractExif,
+  isSidecarName,
+  parseFileMeta,
+  parseSidecar,
+  sidecarBase,
+} from './metadata';
 import { decryptBytes, decryptFileTo, getMasterKey, randomId, sha256File } from './crypto';
-import { ensureFolderPath, findByHash, insertItem } from './db';
-import type { ImportProgress, ImportSummary, MediaType, VaultItem } from './types';
+import { ensureFolderPath, insertItem } from './db';
+import type { FileMeta, ImportProgress, ImportSummary, MediaType, VaultItem } from './types';
 
 export type { ImportProgress, ImportSummary };
 
@@ -14,8 +24,9 @@ export type { ImportProgress, ImportSummary };
  * Vault storage & import pipeline.
  *
  * Files live under <app-private documents>/pvvault/ — invisible to other apps
- * and excluded from Android auto-backup (allowBackup=false).
- * Everything written there is AES-256-GCM encrypted.
+ * and excluded from Android auto-backup (allowBackup=false). Media is stored as
+ * the original bytes inside the app sandbox (protected by OS file-based
+ * encryption); the metadata database is SQLCipher-encrypted.
  */
 
 export const vaultDir = new Directory(Paths.document, 'pvvault');
@@ -40,9 +51,15 @@ export interface ImportFile {
   width?: number | null;
   height?: number | null;
   durationMs?: number | null;
+  /** Pre-parsed metadata (e.g. a sidecar found inside a zip) */
+  meta?: FileMeta;
+  /** ms epoch from a sidecar, when it carries a date */
+  dateTaken?: number | null;
+  /** Raw bytes already in memory (zip imports) — avoids a re-read for EXIF */
+  sourceBytes?: Uint8Array;
 }
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif']);
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'm4v']);
 
 export function mediaTypeForName(name: string): MediaType | null {
@@ -53,8 +70,6 @@ export function mediaTypeForName(name: string): MediaType | null {
   if (VIDEO_EXTS.has(ext)) return 'video';
   return null;
 }
-
-const MAX_ZIP_BYTES = 150 * 1024 * 1024; // MVP guard: whole-archive lives in memory
 
 /** Checks the ZIP magic signature (PK\x03\x04) — display names from SAF are unreliable. */
 export async function isZipFile(file: File): Promise<boolean> {
@@ -116,19 +131,15 @@ export async function importFiles(
     onProgress?.({ done: i, total, current: label, phase: 'encrypt' });
 
     try {
-      // Dedup by plaintext content hash
+      // Content hash is still computed — it now groups identical files for the
+      // Duplicates feature instead of skipping them on import.
       const hash = await sha256File(file.uri);
-      const existing = await findByHash(hash);
-      if (existing) {
-        summary.skipped++;
-        continue;
-      }
 
       const id = randomId();
       const ext = extFromName(file.name, file.mediaType === 'video' ? 'mp4' : 'jpg');
       const destFile = new File(vaultFilesDir, `${id}.${ext}`);
-      // Store the ORIGINAL source bytes as-is (no per-file crypto): the vault
-      // relies on the app sandbox + OS file-based encryption + encrypted metadata.
+      // Store the ORIGINAL source bytes as-is: the vault relies on the app
+      // sandbox + OS file-based encryption + the SQLCipher-encrypted metadata DB.
       if (destFile.exists) destFile.delete();
       new File(file.uri).copy(destFile);
 
@@ -145,6 +156,53 @@ export async function importFiles(
       }
 
 
+      // --- extracted metadata: EXIF (camera/phone) + any sidecar file ---
+      const bytes =
+        file.sourceBytes ??
+        (file.mediaType === 'image' ? await new File(file.uri).bytes().catch(() => null) : null);
+
+      let width = file.width ?? null;
+      let height = file.height ?? null;
+      if ((!width || !height) && bytes) {
+        const d = dimsFromBytes(bytes);
+        if (d) {
+          width = d.width;
+          height = d.height;
+        }
+      }
+
+      const meta: FileMeta = {};
+      let dateTaken = file.dateTaken ?? null;
+      if (file.mediaType === 'image' && bytes) {
+        const exif = await extractExif(bytes);
+        if (exif) {
+          if (Object.keys(exif.exif).length > 0) meta.exif = exif.exif;
+          if (exif.dateTaken && !dateTaken) dateTaken = exif.dateTaken;
+          if (!width || !height) {
+            const d = exifDimensions(exif.exif);
+            if (d) {
+              width = d.width;
+              height = d.height;
+            }
+          }
+        }
+      }
+      if (file.meta?.sidecar) meta.sidecar = file.meta.sidecar;
+      if (file.meta?.extras) meta.extras = file.meta.extras;
+
+      // Keep the sidecar itself next to the media so it is never lost.
+      if (meta.sidecar && meta.sidecar.text) {
+        try {
+          const sideExt = extFromName(meta.sidecar.name, 'txt');
+          const sideFile = new File(vaultFilesDir, `${id}.meta.${sideExt}`);
+          if (sideFile.exists) sideFile.delete();
+          await sideFile.write(meta.sidecar.text);
+          meta.sidecar.path = `${id}.meta.${sideExt}`;
+        } catch (e) {
+          console.warn('sidecar save failed', e);
+        }
+      }
+
       const item: VaultItem = {
         id,
         type: file.mediaType,
@@ -154,13 +212,14 @@ export async function importFiles(
         mime: file.mimeType ?? null,
         ext,
         size: new File(file.uri).size,
-        width: file.width ?? null,
-        height: file.height ?? null,
+        width,
+        height,
         duration_ms: file.durationMs ?? null,
-        date_taken: null, // EXIF parsing lands with the similarity update
+        date_taken: dateTaken,
         date_added: Date.now(),
         content_hash: hash,
         folder_id: file.folderId,
+        meta_json: Object.keys(meta).length > 0 ? JSON.stringify(meta) : null,
       };
       await insertItem(item);
 
@@ -207,37 +266,138 @@ export async function importAssets(
 
 const ZIP_IGNORE = /(^|\/)(__MACOSX|\.)/i;
 
+/** Media entries staged on disk during a streaming zip extraction. */
+interface ZipStaged {
+  /** full entry path inside the archive */
+  path: string;
+  file: File;
+  size: number;
+}
+
 /**
- * Imports a .zip archive: extracts in-memory (fflate), preserves the archive's
- * internal folder structure, and encrypts every media file into the vault.
+ * Streams a zip archive entry-by-entry to `stageDir` with bounded memory: only
+ * the current decompressed chunk is held (never the whole archive), so very
+ * large archives — and very large single entries — cannot OOM. Media entries
+ * are written straight to staging files; small text sidecars are kept in
+ * memory keyed by their base name for association with their media.
+ */
+async function extractZipToDisk(
+  zipUri: string,
+  stageDir: Directory,
+  onEntry: (name: string) => void
+): Promise<{ media: ZipStaged[]; sidecars: Map<string, { name: string; text: string }> }> {
+  const READ_CHUNK = 1024 * 1024;
+  const SIDECAR_MAX = 2 * 1024 * 1024;
+
+  const media: ZipStaged[] = [];
+  const sidecars = new Map<string, { name: string; text: string }>();
+
+  /** queued write/close work, drained between compressed chunks */
+  type Task =
+    | { t: 'write'; out: FileHandle; piece: Uint8Array }
+    | { t: 'close'; name: string; dest: File; out: FileHandle; size: number };
+  let tasks: Task[] = [];
+
+  const unzip = new Unzip((file) => {
+    const name = file.name;
+    if (name.endsWith('/') || ZIP_IGNORE.test(name)) {
+      file.ondata = () => {};
+      return;
+    }
+
+    const isMedia = mediaTypeForName(name) !== null;
+    let dest: File | null = null;
+    let out: FileHandle | null = null;
+    let size = 0;
+    let parts: Uint8Array[] | null = isMedia ? null : []; // sidecar accumulator
+
+    file.ondata = (err, data, final) => {
+      if (err) throw err;
+      if (data && data.length) {
+        if (isMedia) {
+          if (!dest || !out) {
+            const segs = name.split('/').filter(Boolean);
+            const base = segs.pop() ?? 'file';
+            dest = new File(stageDir, `${randomId()}_${base}`);
+            if (dest.exists) dest.delete();
+            dest.create();
+            out = dest.open(FileMode.WriteOnly);
+          }
+          // copy: fflate may reuse its internal buffer after the callback
+          tasks.push({ t: 'write', out, piece: new Uint8Array(data) });
+          size += data.length;
+        } else if (parts) {
+          parts.push(new Uint8Array(data));
+          size += data.length;
+          if (size > SIDECAR_MAX) parts = null; // too big to be a sidecar — discard
+        }
+      }
+      if (final) {
+        if (isMedia && dest && out) {
+          tasks.push({ t: 'close', name, dest, out, size });
+        } else if (!isMedia && parts && size > 0) {
+          const segs = name.split('/').filter(Boolean);
+          const nm = segs.pop()!;
+          if (isSidecarName(nm)) {
+            const text = Buffer.concat(parts).toString('utf8');
+            sidecars.set(`${segs.join('/')}::${sidecarBase(nm)}`, { name: nm, text });
+          }
+        }
+        dest = null;
+        out = null;
+        parts = null;
+      }
+    };
+    // Without start() the entry's stream is never enabled and ondata never fires.
+    file.start();
+  });
+  unzip.register(UnzipInflate);
+
+  const zipFile = new File(zipUri);
+  const inHandle = zipFile.open(FileMode.ReadOnly);
+  try {
+    const total = inHandle.size ?? 0;
+    let offset = 0;
+    while (offset < total) {
+      const chunk = await inHandle.readBytes(Math.min(READ_CHUNK, total - offset));
+      if (!chunk || chunk.length === 0) break;
+      offset += chunk.length;
+      unzip.push(chunk, offset >= total);
+
+      // Drain in order — keeps memory to one chunk and preserves write order.
+      for (const task of tasks.splice(0)) {
+        if (task.t === 'write') {
+          await task.out.writeBytes(task.piece);
+        } else {
+          await task.out.close();
+          media.push({ path: task.name, file: task.dest, size: task.size });
+          onEntry(task.name);
+        }
+      }
+    }
+  } finally {
+    inHandle.close();
+  }
+
+  return { media, sidecars };
+}
+
+/**
+ * Imports a .zip archive of any size. The archive is streamed entry-by-entry to
+ * a staging directory (bounded memory — no whole-archive load), preserving the
+ * internal folder structure; sidecar files (`…info.json`, `…txt`, …) are
+ * attached to their media.
  */
 export async function importZip(
   zipUri: string,
   folderId: string | null,
   onProgress?: (p: ImportProgress) => void
 ): Promise<ImportSummary> {
-  const zipFile = new File(zipUri);
-  if (zipFile.size > MAX_ZIP_BYTES) {
-    throw new Error(
-      `Archive too large (${Math.round(zipFile.size / 1024 / 1024)} MB). Max is 150 MB for now.`
-    );
-  }
+  onProgress?.({ done: 0, total: 0, current: 'Reading archive…', phase: 'extract' });
 
-  onProgress?.({ done: 0, total: 1, current: 'Reading archive…', phase: 'extract' });
-  const bytes = await zipFile.bytes();
-  const entries = unzipSync(bytes);
-
-  const mediaEntries = Object.entries(entries).filter(([path, data]) => {
-    if (!path || path.endsWith('/')) return false;
-    if (ZIP_IGNORE.test(path)) return false;
-    if (!data || data.length === 0) return false;
-    return mediaTypeForName(path) !== null;
-  });
-
-  const total = mediaEntries.length;
-  if (total === 0) {
-    return { imported: 0, skipped: 0, failed: 0 };
-  }
+  const zipDir = new Directory(Paths.cache, 'zip-import');
+  if (zipDir.exists) zipDir.delete();
+  zipDir.create();
 
   // Map archive directories to vault folders (created on demand)
   const dirFolderIds = new Map<string, string | null>();
@@ -255,52 +415,70 @@ export async function importZip(
   };
 
   const summary: ImportSummary = { imported: 0, skipped: 0, failed: 0 };
-  const zipDir = new Directory(Paths.cache, 'zip-import');
-  if (zipDir.exists) zipDir.delete();
-  zipDir.create();
 
-  for (let i = 0; i < total; i++) {
-    const [path, data] = mediaEntries[i];
-    onProgress?.({ done: i, total, current: path, phase: 'extract' });
+  try {
+    let extracted = 0;
+    const { media, sidecars } = await extractZipToDisk(zipUri, zipDir, (name) => {
+      extracted += 1;
+      // total unknown while streaming — the overlay renders "N files"
+      onProgress?.({ done: extracted, total: 0, current: name, phase: 'extract' });
+    });
 
-    const segments = path.split('/').filter(Boolean);
-    const name = segments.pop()!;
-    const mediaType = mediaTypeForName(name)!;
-    const dims = mediaType === 'image' ? dimsFromBytes(data) : null;
+    const total = media.length;
+    for (let i = 0; i < total; i++) {
+      const staged = media[i];
+      onProgress?.({ done: i, total, current: staged.path, phase: 'extract' });
+      try {
+        const segments = staged.path.split('/').filter(Boolean);
+        const name = segments.pop()!;
+        const mediaType = mediaTypeForName(name)!;
 
-    // Stage to a temp file so the standard pipeline (hash/thumb/encrypt) can read it
-    const temp = new File(zipDir, `${randomId()}_${name}`);
-    await temp.write(data);
-    try {
-      const targetFolder = await folderForPath(segments);
-      const res = await importFiles(
-        [
-          {
-            uri: temp.uri,
-            name,
-            mediaType,
-            mimeType: null,
-            folderId: targetFolder,
-            width: dims?.width ?? null,
-            height: dims?.height ?? null,
-          },
-        ],
-        (p) => onProgress?.({ ...p, done: i, total, current: path, phase: p.phase ?? 'encrypt' })
-      );
-      summary.imported += res.imported;
-      summary.skipped += res.skipped;
-      summary.failed += res.failed;
-    } catch (e) {
-      console.warn('Zip entry failed', path, e);
-      summary.failed++;
-    } finally {
-      if (temp.exists) temp.delete();
+        const side = sidecars.get(`${segments.join('/')}::${baseName(name)}`);
+        const parsedSidecar = side ? parseSidecar(side.name, side.text) : null;
+        const meta: FileMeta | undefined = side
+          ? {
+              sidecar: { name: side.name, text: side.text, path: null },
+              extras:
+                parsedSidecar && Object.keys(parsedSidecar.extras).length > 0
+                  ? parsedSidecar.extras
+                  : undefined,
+            }
+          : undefined;
+
+        const targetFolder = await folderForPath(segments);
+        const res = await importFiles(
+          [
+            {
+              uri: staged.file.uri,
+              name,
+              mediaType,
+              mimeType: null,
+              folderId: targetFolder,
+              meta,
+              dateTaken: parsedSidecar?.dateTaken ?? null,
+            },
+          ],
+          (p) =>
+            onProgress?.({ ...p, done: i, total, current: staged.path, phase: p.phase ?? 'encrypt' })
+        );
+        summary.imported += res.imported;
+        summary.skipped += res.skipped;
+        summary.failed += res.failed;
+      } catch (e) {
+        console.warn('Zip entry failed', staged.path, e);
+        summary.failed++;
+      } finally {
+        try {
+          if (staged.file.exists) staged.file.delete();
+        } catch {}
+      }
     }
-  }
 
-  if (zipDir.exists) zipDir.delete();
-  onProgress?.({ done: total, total, current: '', phase: 'encrypt' });
-  return summary;
+    onProgress?.({ done: total, total, current: '', phase: 'encrypt' });
+    return summary;
+  } finally {
+    if (zipDir.exists) zipDir.delete();
+  }
 }
 
 /** Resolves an item's media file inside the vault. */
@@ -375,6 +553,13 @@ export async function deleteItemFiles(items: VaultItem[]): Promise<void> {
     if (thumb) {
       try {
         if (thumb.exists) thumb.delete();
+      } catch {}
+    }
+    const sidePath = parseFileMeta(item.meta_json)?.sidecar?.path;
+    if (sidePath) {
+      try {
+        const sf = new File(vaultFilesDir, sidePath);
+        if (sf.exists) sf.delete();
       } catch {}
     }
   }

@@ -150,6 +150,16 @@ export async function encryptBytes(bytes: Uint8Array, key: Uint8Array): Promise<
   return Buffer.concat([Buffer.from(iv), enc, cipher.getAuthTag()]);
 }
 
+/** Derive a 256-bit key from a passphrase (scrypt) for user backups. */
+export function deriveKeyFromPassphrase(passphrase: string, salt: Uint8Array): Uint8Array {
+  const key = QuickCrypto.scryptSync(Buffer.from(passphrase, 'utf8'), Buffer.from(salt), 32, {
+    N: 16384,
+    r: 8,
+    p: 1,
+  });
+  return new Uint8Array(key);
+}
+
 /** Decrypt a small in-memory payload. Throws on auth failure. */
 export function decryptBytes(payload: Uint8Array, key: Uint8Array): Uint8Array {
   if (payload.length < IV_LENGTH + TAG_LENGTH) throw new Error('Payload truncated');

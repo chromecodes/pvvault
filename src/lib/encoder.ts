@@ -47,31 +47,43 @@ export function storyVideoKey(story: Story, opts: StoryVideoOpts): string {
   return hash.digest('hex').slice(0, 24);
 }
 
-export async function buildStoryVideo(story: Story, opts: StoryVideoOpts): Promise<string> {
+// Concurrent requests for the same video key share one encode (the player and
+// the export sheet can both ask for it; the native encoder must not run twice).
+const inFlight = new Map<string, Promise<string>>();
+
+/** Builds (and caches) a story's MP4. Deduplicates concurrent encodes by key. */
+export function buildStoryVideo(story: Story, opts: StoryVideoOpts): Promise<string> {
   // Shorts canvas is FIXED 1080x1920 portrait — independent of the app window
   // (window-derived sizes produce low-res videos and encoder edge cases).
   const capped = { ...opts, width: 1080, height: 1920 };
   const key = storyVideoKey(story, capped);
+  const running = inFlight.get(key);
+  if (running) return running;
+  const task = encodeStoryVideo(story, capped, key).finally(() => inFlight.delete(key));
+  inFlight.set(key, task);
+  return task;
+}
+
+async function encodeStoryVideo(story: Story, capped: StoryVideoOpts, key: string): Promise<string> {
   if (!outDir.exists) outDir.create();
   const out = new File(outDir, `${key}.mp4`);
   if (out.exists && out.size > 1024) return out.uri;
 
   // >30 images/sec encoded at 60 fps output (one frame per image);
   // <=30 images/sec encoded at 30 fps with each image held across frames.
-  const outFps = opts.fps <= 30 ? 30 : 60;
-  const framesPerImage = Math.max(1, Math.round(outFps / opts.fps));
+  const outFps = capped.fps <= 30 ? 30 : 60;
+  const framesPerImage = Math.max(1, Math.round(outFps / capped.fps));
   const frames = story.items
     .map((item) => {
       const f = mediaFileFor(item);
       return f.exists ? { uri: f.uri, frames: framesPerImage } : null;
     })
     .filter((f): f is { uri: string; frames: number } => f !== null);
-  console.log(`[probe] buildStoryVideo key=${key} frames=${frames.length}/${story.items.length} fpi=${framesPerImage} outFps=${outFps} cached=${out.exists ? out.size : 0}`);
   if (frames.length < 2) throw new Error('Not enough images in this story');
 
-  const sub = opts.onProgress
+  const sub = capped.onProgress
     ? Native.addListener('onEncodeProgress', (ev) => {
-        if (ev.key === key) opts.onProgress?.(ev.progress);
+        if (ev.key === key) capped.onProgress?.(ev.progress);
       })
     : null;
   try {
@@ -80,7 +92,7 @@ export async function buildStoryVideo(story: Story, opts: StoryVideoOpts): Promi
       width: capped.width,
       height: capped.height,
       fps: outFps,
-      fit: opts.fit,
+      fit: capped.fit,
       key,
       outPath: out.uri.replace('file://', ''),
     });

@@ -1,6 +1,15 @@
 import * as SQLite from 'expo-sqlite';
 import { getMasterKey, randomId } from './crypto';
-import type { Folder, MediaType, SortDir, SortField, VaultItem } from './types';
+import type {
+  DuplicateGroup,
+  DuplicateSummary,
+  Folder,
+  MediaType,
+  SortDir,
+  SortField,
+  VaultBackupData,
+  VaultItem,
+} from './types';
 
 /**
  * Encrypted metadata database.
@@ -9,7 +18,7 @@ import type { Folder, MediaType, SortDir, SortField, VaultItem } from './types';
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 6;
+const DB_VERSION = 9;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -115,6 +124,28 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       );
     `);
   }
+  if (current < 7) {
+    // extracted file metadata: EXIF + sidecar files (JSON blob)
+    await db.execAsync(`ALTER TABLE items ADD COLUMN meta_json TEXT`);
+  }
+  if (current < 8) {
+    // Duplicates are now kept on import, so the content hash must not be unique.
+    // It still groups identical files for the Duplicates feature.
+    await db.execAsync(`
+      DROP INDEX IF EXISTS idx_items_hash;
+      CREATE INDEX IF NOT EXISTS idx_items_hash ON items(content_hash);
+    `);
+  }
+  if (current < 9) {
+    // User-merged stories: members are forced into one story regardless of the
+    // similarity threshold (group_id = the merged story's key).
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS story_merges (
+        item_id TEXT PRIMARY KEY NOT NULL,
+        group_id TEXT NOT NULL
+      );
+    `);
+  }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
 }
 
@@ -134,7 +165,7 @@ export function sortSql(field: SortField, dir: SortDir): string {
 // ---------- items ----------
 
 const ITEM_COLUMNS =
-  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id';
+  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id, meta_json';
 
 export async function listItems(type: MediaType, field: SortField, dir: SortDir): Promise<VaultItem[]> {
   const db = await getDb();
@@ -152,20 +183,10 @@ export async function listItemsInFolder(folderId: string, field: SortField, dir:
   );
 }
 
-export async function getItem(id: string): Promise<VaultItem | null> {
-  const db = await getDb();
-  return db.getFirstAsync<VaultItem>(`SELECT ${ITEM_COLUMNS} FROM items WHERE id = ?`, [id]);
-}
-
-export async function findByHash(hash: string): Promise<VaultItem | null> {
-  const db = await getDb();
-  return db.getFirstAsync<VaultItem>(`SELECT ${ITEM_COLUMNS} FROM items WHERE content_hash = ?`, [hash]);
-}
-
 export async function insertItem(item: VaultItem): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    `INSERT INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       item.id,
       item.type,
@@ -182,6 +203,7 @@ export async function insertItem(item: VaultItem): Promise<void> {
       item.date_added,
       item.content_hash,
       item.folder_id,
+      item.meta_json,
     ]
   );
 }
@@ -221,6 +243,183 @@ export async function getStats(): Promise<VaultStats> {
     }
   }
   return stats;
+}
+
+// ---------- backup / restore ----------
+
+/** Everything needed to rebuild the vault, as plain rows. */
+export async function dumpBackupData(): Promise<VaultBackupData> {
+  const db = await getDb();
+  const [items, folders, settings, storyPins, storyOrders] = await Promise.all([
+    db.getAllAsync<VaultItem>(`SELECT ${ITEM_COLUMNS} FROM items`),
+    db.getAllAsync<Folder>('SELECT id, name, parent_id, created_at FROM folders'),
+    db.getAllAsync<{ key: string; value: string }>('SELECT key, value FROM settings'),
+    db.getAllAsync<{ key: string; item_id: string; pos: number }>(
+      'SELECT key, item_id, pos FROM story_pins'
+    ),
+    db.getAllAsync<{ key: string; order_json: string }>(
+      'SELECT key, order_json FROM story_orders'
+    ),
+  ]);
+  return { version: 1, exportedAt: Date.now(), items, folders, settings, storyPins, storyOrders };
+}
+
+/** Restores rows from a backup (idempotent — replaces by primary key). */
+export async function restoreBackupData(data: VaultBackupData): Promise<number> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    for (const f of data.folders ?? []) {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO folders (id, name, parent_id, created_at) VALUES (?, ?, ?, ?)',
+        [f.id, f.name, f.parent_id, f.created_at]
+      );
+    }
+    for (const item of data.items ?? []) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          item.id,
+          item.type,
+          item.name,
+          item.file_path,
+          item.thumb_path,
+          item.mime,
+          item.ext,
+          item.size,
+          item.width,
+          item.height,
+          item.duration_ms,
+          item.date_taken,
+          item.date_added,
+          item.content_hash,
+          item.folder_id,
+          item.meta_json,
+        ]
+      );
+    }
+    for (const s of data.settings ?? []) {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+        [s.key, s.value]
+      );
+    }
+    for (const p of data.storyPins ?? []) {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO story_pins (key, item_id, pos) VALUES (?, ?, ?)',
+        [p.key, p.item_id, p.pos]
+      );
+    }
+    for (const o of data.storyOrders ?? []) {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO story_orders (key, order_json) VALUES (?, ?)',
+        [o.key, o.order_json]
+      );
+    }
+  });
+  return (data.items ?? []).length;
+}
+
+// ---------- story merges ----------
+
+/**
+ * Forces `itemIds` — plus anything already merged with them — into a single
+ * merge group (`groupId` is the merged story's key). Previously-merged groups
+ * are folded in so a re-merge never silently splits an earlier merge.
+ */
+export async function setMergeGroup(itemIds: string[], groupId: string): Promise<void> {
+  if (itemIds.length === 0) return;
+  const db = await getDb();
+  const ph = itemIds.map(() => '?').join(', ');
+  const existing = await db.getAllAsync<{ group_id: string }>(
+    `SELECT DISTINCT group_id FROM story_merges WHERE item_id IN (${ph})`,
+    itemIds
+  );
+
+  const allIds = new Set(itemIds);
+  if (existing.length > 0) {
+    const gph = existing.map((r) => '?').join(', ');
+    const rows = await db.getAllAsync<{ item_id: string }>(
+      `SELECT item_id FROM story_merges WHERE group_id IN (${gph})`,
+      existing.map((r) => r.group_id)
+    );
+    for (const r of rows) allIds.add(r.item_id);
+  }
+
+  const ids = [...allIds];
+  const ph2 = ids.map(() => '?').join(', ');
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(`DELETE FROM story_merges WHERE item_id IN (${ph2})`, ids);
+    for (const id of ids) {
+      await db.runAsync('INSERT INTO story_merges (item_id, group_id) VALUES (?, ?)', [id, groupId]);
+    }
+  });
+}
+
+/** All merge rows — used by clustering to keep merged stories together. */
+export async function getMergeRows(): Promise<{ item_id: string; group_id: string }[]> {
+  const db = await getDb();
+  return db.getAllAsync<{ item_id: string; group_id: string }>(
+    'SELECT item_id, group_id FROM story_merges'
+  );
+}
+
+/** Removes pins + manual order rows for a story key (used after a merge). */
+export async function deleteStoryData(key: string): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM story_pins WHERE key = ?', [key]);
+    await db.runAsync('DELETE FROM story_orders WHERE key = ?', [key]);
+  });
+}
+
+// ---------- duplicates ----------
+
+/** Summary of identical files (used for the badge + header). */
+export async function duplicateSummary(type: MediaType): Promise<DuplicateSummary> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ n: number; bytes: number }>(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes
+     FROM items WHERE type = ?
+     GROUP BY content_hash HAVING COUNT(*) > 1`,
+    [type]
+  );
+  let groups = 0;
+  let items = 0;
+  let bytes = 0;
+  for (const r of rows) {
+    groups++;
+    items += r.n - 1;
+    bytes += (r.bytes / r.n) * (r.n - 1);
+  }
+  return { groups, items, bytes: Math.round(bytes) };
+}
+
+/** Full groups of identical files, oldest first within each group. */
+export async function getDuplicateGroups(type: MediaType): Promise<DuplicateGroup[]> {
+  const db = await getDb();
+  const hashes = await db.getAllAsync<{ content_hash: string }>(
+    `SELECT content_hash FROM items WHERE type = ? GROUP BY content_hash HAVING COUNT(*) > 1`,
+    [type]
+  );
+  if (hashes.length === 0) return [];
+
+  const placeholders = hashes.map(() => '?').join(', ');
+  const rows = await db.getAllAsync<VaultItem>(
+    `SELECT ${ITEM_COLUMNS} FROM items
+     WHERE type = ? AND content_hash IN (${placeholders})
+     ORDER BY date_added ASC`,
+    [type, ...hashes.map((h) => h.content_hash)]
+  );
+
+  const byHash = new Map<string, VaultItem[]>();
+  for (const row of rows) {
+    const list = byHash.get(row.content_hash) ?? [];
+    list.push(row);
+    byHash.set(row.content_hash, list);
+  }
+  return hashes
+    .map((h) => ({ hash: h.content_hash, items: byHash.get(h.content_hash) ?? [] }))
+    .filter((g) => g.items.length > 1);
 }
 
 // ---------- settings ----------
@@ -398,6 +597,44 @@ export async function getSavedStoryOrder(key: string): Promise<string[] | null> 
   } catch {
     return null;
   }
+}
+
+/**
+ * Best-effort lookup of a saved order for a cluster whose membership changed.
+ * Story keys are a hash of the member-id set, so importing an image produces a
+ * new key and orphans the previous order. Here we find the stored order that
+ * shares the most frames with the current cluster and return it when the match
+ * is strong enough, so manual reorders survive vault changes (BUG-6).
+ */
+export async function getSavedStoryOrderByOverlap(
+  memberIds: string[]
+): Promise<{ key: string; ids: string[] } | null> {
+  if (memberIds.length === 0) return null;
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ key: string; order_json: string }>(
+    'SELECT key, order_json FROM story_orders'
+  );
+  const memberSet = new Set(memberIds);
+  let best: { key: string; ids: string[] } | null = null;
+  let bestOverlap = 0;
+  for (const row of rows) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(row.order_json);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(raw)) continue;
+    const saved = raw.filter((id): id is string => typeof id === 'string');
+    const overlap = saved.reduce((n, id) => (memberSet.has(id) ? n + 1 : n), 0);
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
+      best = { key: row.key, ids: saved };
+    }
+  }
+  if (!best || bestOverlap < 2) return null;
+  const ratio = bestOverlap / Math.min(best.ids.length, memberIds.length);
+  return ratio >= 0.5 ? best : null;
 }
 
 export async function saveStoryOrder(key: string, ids: string[]): Promise<void> {
