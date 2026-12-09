@@ -27,7 +27,8 @@ import {
   listItemsInFolder,
   moveItemsToFolder,
 } from '@/lib/db';
-import { importAssets, importZip, deleteItemFiles, isZipFile, type ImportProgress } from '@/lib/vault';
+import { importAssets, deleteItemFiles, type ImportProgress } from '@/lib/vault';
+import { enqueueZipFiles } from '@/lib/import-queue';
 import { colors, spacing, createThemedStyles} from '@/lib/theme';
 import type { Folder, VaultItem } from '@/lib/types';
 
@@ -124,26 +125,25 @@ export default function FolderScreen() {
   const onImportZip = async () => {
     try {
       const { File } = await import('expo-file-system');
-      const picked = await File.pickFileAsync();
-      if (picked.canceled || !picked.result) return;
-      const pickedFile = picked.result;
-      if (!(await isZipFile(pickedFile))) {
-        Alert.alert('Not a ZIP', 'Please pick a .zip archive.');
-        return;
-      }
-      setImporting(true);
-      setProgress({ done: 0, total: 1, current: '', phase: 'extract' });
-      const summary = await importZip(pickedFile.uri, folderId, setProgress);
+      const picked = await File.pickFileAsync({ multipleFiles: true });
+      if (picked.canceled || !picked.result || picked.result.length === 0) return;
+      const enqueued = await enqueueZipFiles(picked.result, folderId);
       bump();
-      const parts = [`${summary.imported} added`];
-      if (summary.skipped > 0) parts.push(`${summary.skipped} duplicates skipped`);
-      if (summary.failed > 0) parts.push(`${summary.failed} failed`);
-      Alert.alert('Import complete', parts.join(' · '));
+      if (enqueued === 0) {
+        Alert.alert('Not a ZIP', 'Please pick .zip archives.');
+      } else if (enqueued < picked.result.length) {
+        Alert.alert(
+          'Queued',
+          `${enqueued} of ${picked.result.length} archives queued — the rest were not .zip files.`
+        );
+      } else {
+        Alert.alert(
+          'Queued',
+          `${enqueued} archive${enqueued === 1 ? '' : 's'} will import in the background.`
+        );
+      }
     } catch (e) {
       if (e instanceof Error && e.message) Alert.alert('Import failed', e.message);
-    } finally {
-      setImporting(false);
-      setProgress(null);
     }
   };
 

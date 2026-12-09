@@ -13,7 +13,9 @@ import { getDb } from '@/lib/db';
 import { loadPrefs, useVaultStore } from '@/lib/store';
 import { backfillEmbeddings } from '@/lib/embeddings';
 import { checkForApkUpdate } from '@/lib/apk-updates';
+import { resumeQueue } from '@/lib/import-queue';
 import { AppLock } from '@/components/AppLock';
+import { ImportQueueBanner } from '@/components/ImportQueueBanner';
 import { VaultDarkTheme, colors, radius, spacing, createThemedStyles, useThemePalette } from '@/lib/theme';
 
 SplashScreen.preventAutoHideAsync();
@@ -49,6 +51,8 @@ export default function RootLayout() {
         await getDb(); // opens SQLCipher DB, verifies key, migrates schema
         await migrateEncryptedFilesToPlain(); // one-time: legacy AES files -> originals
         await loadPrefs();
+        // Restart any background zip imports left unfinished by a previous run.
+        void resumeQueue();
       } catch (e) {
         console.error('Vault init failed:', e);
       }
@@ -104,17 +108,21 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider value={navTheme}>
         <StatusBar style="light" />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: colors.bg },
-            animation: 'slide_from_right',
-            animationDuration: 240,
-            gestureEnabled: true,
-          }}
-        >
-          <Stack.Screen name="(tabs)" />
-        </Stack>
+        <View style={{ flex: 1 }}>
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: colors.bg },
+              animation: 'slide_from_right',
+              animationDuration: 240,
+              gestureEnabled: true,
+            }}
+          >
+            <Stack.Screen name="(tabs)" />
+          </Stack>
+          {/* Floating background-import status; visible on every screen. */}
+          <ImportQueueBanner />
+        </View>
       </ThemeProvider>
     </GestureHandlerRootView>
   );

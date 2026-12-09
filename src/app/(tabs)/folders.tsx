@@ -5,12 +5,11 @@ import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useVaultStore } from '@/lib/store';
 import { createFolder, deleteFolder, folderItemCounts, listFolders } from '@/lib/db';
-import { importZip, isZipFile } from '@/lib/vault';
-import { ImportProgressOverlay } from '@/components/ImportProgressOverlay';
+import { enqueueZipFiles } from '@/lib/import-queue';
 import { TextInputModal } from '@/components/TextInputModal';
 import { ScreenHeader, HeaderIconButton } from '@/components/ScreenHeader';
 import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
-import type { Folder, ImportProgress } from '@/lib/types';
+import type { Folder } from '@/lib/types';
 
 /** Root-level folder overview. Long-press a folder for actions. */
 export default function FoldersScreen() {
@@ -20,8 +19,6 @@ export default function FoldersScreen() {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [counts, setCounts] = useState<Map<string, number>>(new Map());
   const [creating, setCreating] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [progress, setProgress] = useState<ImportProgress | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -61,26 +58,25 @@ export default function FoldersScreen() {
   const onImportZip = async () => {
     try {
       const { File } = await import('expo-file-system');
-      const picked = await File.pickFileAsync();
-      if (picked.canceled || !picked.result) return;
-      const pickedFile = picked.result;
-      if (!(await isZipFile(pickedFile))) {
-        Alert.alert('Not a ZIP', 'Please pick a .zip archive.');
-        return;
-      }
-      setImporting(true);
-      setProgress({ done: 0, total: 1, current: '', phase: 'extract' });
-      const summary = await importZip(pickedFile.uri, null, setProgress);
+      const picked = await File.pickFileAsync({ multipleFiles: true });
+      if (picked.canceled || !picked.result || picked.result.length === 0) return;
+      const enqueued = await enqueueZipFiles(picked.result, null);
       bump();
-      const parts = [`${summary.imported} added`];
-      if (summary.skipped > 0) parts.push(`${summary.skipped} duplicates skipped`);
-      if (summary.failed > 0) parts.push(`${summary.failed} failed`);
-      Alert.alert('Import complete', parts.join(' · '));
+      if (enqueued === 0) {
+        Alert.alert('Not a ZIP', 'Please pick .zip archives.');
+      } else if (enqueued < picked.result.length) {
+        Alert.alert(
+          'Queued',
+          `${enqueued} of ${picked.result.length} archives queued — the rest were not .zip files.`
+        );
+      } else {
+        Alert.alert(
+          'Queued',
+          `${enqueued} archive${enqueued === 1 ? '' : 's'} will import in the background.`
+        );
+      }
     } catch (e) {
       if (e instanceof Error && e.message) Alert.alert('Import failed', e.message);
-    } finally {
-      setImporting(false);
-      setProgress(null);
     }
   };
 
@@ -146,7 +142,6 @@ export default function FoldersScreen() {
         onSubmit={(name) => void onCreate(name)}
       />
       )}
-      <ImportProgressOverlay visible={importing} progress={progress} />
     </View>
   );
 }

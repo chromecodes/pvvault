@@ -18,7 +18,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 9;
+const DB_VERSION = 10;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -143,6 +143,33 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       CREATE TABLE IF NOT EXISTS story_merges (
         item_id TEXT PRIMARY KEY NOT NULL,
         group_id TEXT NOT NULL
+      );
+    `);
+  }
+  if (current < 10) {
+    // Background import queue: one row per .zip archive (persisted so the queue
+    // survives app restarts), plus the archive entries already imported per job
+    // (so a killed import resumes without re-importing its first files).
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS import_queue (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        src_name TEXT NOT NULL,
+        size_bytes INTEGER,
+        folder_id TEXT,
+        status TEXT NOT NULL DEFAULT 'queued',
+        imported INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_queue_status ON import_queue(status, created_at);
+      CREATE TABLE IF NOT EXISTS import_queue_entries (
+        job_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        PRIMARY KEY (job_id, path)
       );
     `);
   }

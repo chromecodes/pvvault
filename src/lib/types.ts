@@ -58,7 +58,7 @@ export interface ImportProgress {
   done: number;
   total: number;
   current: string;
-  phase?: 'extract' | 'encrypt';
+  phase?: 'extract' | 'encrypt' | 'embed';
 }
 
 export interface ImportSummary {

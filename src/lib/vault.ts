@@ -20,6 +20,42 @@ import type { FileMeta, ImportProgress, ImportSummary, MediaType, VaultItem } fr
 
 export type { ImportProgress, ImportSummary };
 
+/** Thrown when a cooperative abort was requested — the import queue treats it as "canceled". */
+export class ImportAbortedError extends Error {
+  constructor() {
+    super('Import aborted');
+    this.name = 'ImportAbortedError';
+  }
+}
+
+/**
+ * One event-loop turn between units of work so the UI thread can breathe.
+ * setImmediate survives backgrounding (unlike timers); fallback for web.
+ */
+function yieldToUI(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') setImmediate(resolve);
+    else setTimeout(resolve, 0);
+  });
+}
+
+/** Shared option bag for the import pipeline (used by the background queue). */
+export interface ImportFilesOptions {
+  /** Skip the per-image TFLite embedding (the queue defers it to a backfill pass). */
+  deferEmbedding?: boolean;
+  /** Cooperative abort — checked between files; throws {@link ImportAbortedError}. */
+  shouldAbort?: () => boolean;
+}
+
+export interface ImportZipOptions extends ImportFilesOptions {
+  /** Staging directory name under cache (default 'zip-import'); unique per job lets the queue run resumes cleanly. */
+  stagingName?: string;
+  /** Archive entry paths already imported on a previous run — skipped on resume. */
+  skipPaths?: ReadonlySet<string>;
+  /** Called after each entry is fully imported with its archive path (for resume bookkeeping). */
+  onEntryImported?: (path: string) => void;
+}
+
 /**
  * Vault storage & import pipeline.
  *
@@ -118,7 +154,8 @@ async function makeVideoThumbBytes(uri: string, durationMs: number | null): Prom
 
 export async function importFiles(
   files: ImportFile[],
-  onProgress?: (p: ImportProgress) => void
+  onProgress?: (p: ImportProgress) => void,
+  opts?: ImportFilesOptions
 ): Promise<ImportSummary> {
   ensureVaultDirs();
 
@@ -126,6 +163,7 @@ export async function importFiles(
   const total = files.length;
 
   for (let i = 0; i < total; i++) {
+    if (opts?.shouldAbort?.()) throw new ImportAbortedError();
     const file = files[i];
     const label = file.name;
     onProgress?.({ done: i, total, current: label, phase: 'encrypt' });
@@ -224,15 +262,19 @@ export async function importFiles(
       await insertItem(item);
 
       // k-NN engine: embed images immediately so they're similarity-searchable
-      if (file.mediaType === 'image') {
+      // (the background queue defers this to a low-priority pass after the archive)
+      if (file.mediaType === 'image' && !opts?.deferEmbedding) {
         const { computeAndStoreEmbedding } = await import('./embeddings');
         await computeAndStoreEmbedding(item);
       }
       summary.imported++;
     } catch (e) {
+      if (e instanceof ImportAbortedError) throw e;
       console.warn('Import failed for', label, e);
       summary.failed++;
     }
+    // Let the UI thread breathe between files.
+    await yieldToUI();
   }
 
   onProgress?.({ done: total, total, current: '', phase: 'encrypt' });
@@ -284,7 +326,8 @@ interface ZipStaged {
 async function extractZipToDisk(
   zipUri: string,
   stageDir: Directory,
-  onEntry: (name: string) => void
+  onEntry: (name: string) => void,
+  opts?: { shouldAbort?: () => boolean }
 ): Promise<{ media: ZipStaged[]; sidecars: Map<string, { name: string; text: string }> }> {
   const READ_CHUNK = 1024 * 1024;
   const SIDECAR_MAX = 2 * 1024 * 1024;
@@ -359,6 +402,7 @@ async function extractZipToDisk(
     const total = inHandle.size ?? 0;
     let offset = 0;
     while (offset < total) {
+      if (opts?.shouldAbort?.()) throw new ImportAbortedError();
       const chunk = await inHandle.readBytes(Math.min(READ_CHUNK, total - offset));
       if (!chunk || chunk.length === 0) break;
       offset += chunk.length;
@@ -374,6 +418,10 @@ async function extractZipToDisk(
           onEntry(task.name);
         }
       }
+
+      // One event-loop turn per 1 MiB chunk keeps the UI thread responsive
+      // while large archives decompress.
+      await yieldToUI();
     }
   } finally {
     inHandle.close();
@@ -391,11 +439,12 @@ async function extractZipToDisk(
 export async function importZip(
   zipUri: string,
   folderId: string | null,
-  onProgress?: (p: ImportProgress) => void
+  onProgress?: (p: ImportProgress) => void,
+  opts?: ImportZipOptions
 ): Promise<ImportSummary> {
   onProgress?.({ done: 0, total: 0, current: 'Reading archive…', phase: 'extract' });
 
-  const zipDir = new Directory(Paths.cache, 'zip-import');
+  const zipDir = new Directory(Paths.cache, opts?.stagingName ?? 'zip-import');
   if (zipDir.exists) zipDir.delete();
   zipDir.create();
 
@@ -418,17 +467,28 @@ export async function importZip(
 
   try {
     let extracted = 0;
-    const { media, sidecars } = await extractZipToDisk(zipUri, zipDir, (name) => {
-      extracted += 1;
-      // total unknown while streaming — the overlay renders "N files"
-      onProgress?.({ done: extracted, total: 0, current: name, phase: 'extract' });
-    });
+    const { media, sidecars } = await extractZipToDisk(
+      zipUri,
+      zipDir,
+      (name) => {
+        extracted += 1;
+        // total unknown while streaming — the overlay renders "N files"
+        onProgress?.({ done: extracted, total: 0, current: name, phase: 'extract' });
+      },
+      { shouldAbort: opts?.shouldAbort }
+    );
 
     const total = media.length;
     for (let i = 0; i < total; i++) {
+      if (opts?.shouldAbort?.()) throw new ImportAbortedError();
       const staged = media[i];
       onProgress?.({ done: i, total, current: staged.path, phase: 'extract' });
       try {
+        // Resume: this entry was already imported on a previous run.
+        if (opts?.skipPaths?.has(staged.path)) {
+          summary.skipped++;
+          continue;
+        }
         const segments = staged.path.split('/').filter(Boolean);
         const name = segments.pop()!;
         const mediaType = mediaTypeForName(name)!;
@@ -459,12 +519,17 @@ export async function importZip(
             },
           ],
           (p) =>
-            onProgress?.({ ...p, done: i, total, current: staged.path, phase: p.phase ?? 'encrypt' })
+            onProgress?.({ ...p, done: i, total, current: staged.path, phase: p.phase ?? 'encrypt' }),
+          { deferEmbedding: opts?.deferEmbedding, shouldAbort: opts?.shouldAbort }
         );
         summary.imported += res.imported;
         summary.skipped += res.skipped;
         summary.failed += res.failed;
+        // Record for resume bookkeeping only once the item is really in the vault.
+        if (res.imported > 0) opts?.onEntryImported?.(staged.path);
+        await yieldToUI();
       } catch (e) {
+        if (e instanceof ImportAbortedError) throw e;
         console.warn('Zip entry failed', staged.path, e);
         summary.failed++;
       } finally {

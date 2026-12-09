@@ -14,7 +14,11 @@ export function ImportProgressOverlay({ visible, progress }: Props) {
         <View style={styles.card}>
           <ActivityIndicator color={colors.accent} size="large" />
           <Text style={styles.title}>
-            {progress?.phase === 'extract' ? 'Extracting archive…' : 'Encrypting…'}
+            {progress?.phase === 'extract'
+              ? 'Extracting archive…'
+              : progress?.phase === 'embed'
+                ? 'Indexing…'
+                : 'Encrypting…'}
           </Text>
           <Text style={styles.count}>
             {progress
