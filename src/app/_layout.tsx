@@ -1,16 +1,20 @@
 import '@/lib/polyfills';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
-import { useEffect, useState } from 'react';
-import { Stack, ThemeProvider } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { AppState, Pressable, Text, View } from 'react-native';
+import { Stack, ThemeProvider, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { usePreventScreenCapture } from 'expo-screen-capture';
+import { Ionicons } from '@expo/vector-icons';
 import { ensureVaultDirs, migrateEncryptedFilesToPlain } from '@/lib/vault';
 import { getDb } from '@/lib/db';
 import { loadPrefs, useVaultStore } from '@/lib/store';
 import { backfillEmbeddings } from '@/lib/embeddings';
-import { VaultDarkTheme, colors } from '@/lib/theme';
+import { checkForApkUpdate } from '@/lib/apk-updates';
+import { AppLock } from '@/components/AppLock';
+import { VaultDarkTheme, colors, radius, spacing, createThemedStyles, useThemePalette } from '@/lib/theme';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -19,6 +23,24 @@ export default function RootLayout() {
   usePreventScreenCapture();
 
   const [ready, setReady] = useState(false);
+  const [locked, setLocked] = useState(true);
+  const appLock = useVaultStore((s) => s.appLock);
+  const palette = useThemePalette();
+  const navTheme = useMemo(
+    () => ({
+      ...VaultDarkTheme,
+      colors: {
+        ...VaultDarkTheme.colors,
+        primary: palette.accent,
+        background: palette.bg,
+        card: palette.surface,
+        text: palette.text,
+        border: palette.line,
+        notification: palette.accent,
+      },
+    }),
+    [palette]
+  );
 
   useEffect(() => {
     (async () => {
@@ -40,21 +62,55 @@ export default function RootLayout() {
         useVaultStore.getState().bump();
       });
     }, 2500);
+
+    // Non-blocking launch-time APK update check (result surfaces in Settings).
+    const updateTimer = setTimeout(() => {
+      checkForApkUpdate()
+        .then((result) => {
+          if (result.available && result.manifest) {
+            useVaultStore.setState({ pendingApkUpdate: result.manifest });
+          }
+        })
+        .catch(() => {
+          // Offline or unconfigured: standalone updates stay manual in Settings.
+        });
+    }, 5000);
     return () => {
       clearTimeout(backfillTimer);
+      clearTimeout(updateTimer);
     };
+  }, []);
+
+  // Re-lock when the app goes to the background (vault behaviour).
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'background' && useVaultStore.getState().appLock) setLocked(true);
+    });
+    return () => sub.remove();
   }, []);
 
   if (!ready) return null;
 
+  if (locked && appLock) {
+    return (
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <StatusBar style="light" />
+        <AppLock onUnlock={() => setLocked(false)} />
+      </GestureHandlerRootView>
+    );
+  }
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <ThemeProvider value={VaultDarkTheme}>
+      <ThemeProvider value={navTheme}>
         <StatusBar style="light" />
         <Stack
           screenOptions={{
             headerShown: false,
             contentStyle: { backgroundColor: colors.bg },
+            animation: 'slide_from_right',
+            animationDuration: 240,
+            gestureEnabled: true,
           }}
         >
           <Stack.Screen name="(tabs)" />
@@ -63,3 +119,38 @@ export default function RootLayout() {
     </GestureHandlerRootView>
   );
 }
+
+/** Route-level error boundary (expo-router renders this for the root segment). */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  return (
+    <View style={styles.err}>
+      <Ionicons name="warning-outline" size={44} color={colors.danger} />
+      <Text style={styles.errTitle}>Something went wrong</Text>
+      <Text style={styles.errMsg}>{error.message}</Text>
+      <Pressable style={styles.errBtn} onPress={() => void retry()}>
+        <Text style={styles.errBtnText}>Try again</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = createThemedStyles({
+  err: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.xxl,
+  },
+  errTitle: { color: colors.text, fontSize: 18, fontWeight: '700' },
+  errMsg: { color: colors.textMuted, fontSize: 13, textAlign: 'center' },
+  errBtn: {
+    marginTop: spacing.lg,
+    backgroundColor: colors.accent,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.xxl,
+    paddingVertical: 10,
+  },
+  errBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+});

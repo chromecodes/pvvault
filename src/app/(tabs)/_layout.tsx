@@ -1,14 +1,24 @@
+import { StyleSheet } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { colors } from '@/lib/theme';
+import { useThemePalette } from '@/lib/theme';
 
 export default function TabsLayout() {
+  const colors = useThemePalette();
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
+        animation: 'fade',
         sceneStyle: { backgroundColor: colors.bg },
-        tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.line },
+        tabBarStyle: {
+          backgroundColor: colors.surface,
+          borderTopColor: colors.line,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          paddingTop: 6,
+        },
+        tabBarItemStyle: { paddingVertical: 2 },
+        tabBarLabelStyle: { fontSize: 11, fontWeight: '600', marginTop: 2 },
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.textMuted,
       }}
@@ -17,8 +27,8 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: 'Images',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="images-outline" size={size} color={color as string} />
+          tabBarIcon: ({ color, size, focused }) => (
+            <Ionicons name={focused ? 'images' : 'images-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -26,8 +36,8 @@ export default function TabsLayout() {
         name="videos"
         options={{
           title: 'Videos',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="videocam-outline" size={size} color={color as string} />
+          tabBarIcon: ({ color, size, focused }) => (
+            <Ionicons name={focused ? 'videocam' : 'videocam-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -35,8 +45,8 @@ export default function TabsLayout() {
         name="stories"
         options={{
           title: 'Stories',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="sparkles-outline" size={size} color={color as string} />
+          tabBarIcon: ({ color, size, focused }) => (
+            <Ionicons name={focused ? 'sparkles' : 'sparkles-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -44,8 +54,8 @@ export default function TabsLayout() {
         name="folders"
         options={{
           title: 'Folders',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="folder-outline" size={size} color={color as string} />
+          tabBarIcon: ({ color, size, focused }) => (
+            <Ionicons name={focused ? 'folder' : 'folder-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -53,8 +63,8 @@ export default function TabsLayout() {
         name="settings"
         options={{
           title: 'Settings',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="settings-outline" size={size} color={color as string} />
+          tabBarIcon: ({ color, size, focused }) => (
+            <Ionicons name={focused ? 'settings' : 'settings-outline'} size={size} color={color as string} />
           ),
         }}
       />

@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { createFolder, listFolders } from '@/lib/db';
-import { colors, spacing } from '@/lib/theme';
+import { colors, spacing, createThemedStyles} from '@/lib/theme';
 import { TextInputModal } from './TextInputModal';
+import { useSheetMotion } from './motion';
+import Animated from 'react-native-reanimated';
 
 interface Props {
   /** Folder the items currently live in (disabled as a target) */
@@ -55,11 +57,13 @@ export function FolderPickerModal({ currentFolderId, onClose, onPick }: Props) {
   };
 
   const isCurrent = cursor !== null && cursor === currentFolderId;
+  const motion = useSheetMotion(onClose);
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.card} onPress={() => {}}>
+    <Modal visible transparent animationType="none" onRequestClose={motion.close}>
+      <Animated.View style={[styles.backdrop, motion.backdropStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={motion.close} />
+        <Animated.View style={[styles.card, motion.dialogStyle]}>
           <Text style={styles.title}>Move to folder</Text>
 
           {/* Breadcrumb */}
@@ -111,8 +115,8 @@ export function FolderPickerModal({ currentFolderId, onClose, onPick }: Props) {
               </Text>
             </Pressable>
           </View>
-        </Pressable>
-      </Pressable>
+        </Animated.View>
+      </Animated.View>
 
       {creating && (
       <TextInputModal
@@ -126,7 +130,7 @@ export function FolderPickerModal({ currentFolderId, onClose, onPick }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.65)',

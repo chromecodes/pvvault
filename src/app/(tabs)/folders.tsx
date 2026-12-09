@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert, Pressable, Text, View } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -9,7 +8,8 @@ import { createFolder, deleteFolder, folderItemCounts, listFolders } from '@/lib
 import { importZip, isZipFile } from '@/lib/vault';
 import { ImportProgressOverlay } from '@/components/ImportProgressOverlay';
 import { TextInputModal } from '@/components/TextInputModal';
-import { colors, spacing } from '@/lib/theme';
+import { ScreenHeader, HeaderIconButton } from '@/components/ScreenHeader';
+import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
 import type { Folder, ImportProgress } from '@/lib/types';
 
 /** Root-level folder overview. Long-press a folder for actions. */
@@ -86,20 +86,21 @@ export default function FoldersScreen() {
 
   return (
     <View style={styles.screen}>
-      <SafeAreaView edges={['top']} style={styles.headerSafe}>
-        <View style={styles.header}>
-          <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerTitle}>Folders</Text>
-            <Text style={styles.headerCount}>organize your vault</Text>
-          </View>
-          <Pressable hitSlop={10} onPress={() => setCreating(true)} style={styles.headerBtn}>
-            <Ionicons name="create-outline" size={22} color={colors.text} />
-          </Pressable>
-          <Pressable hitSlop={10} onPress={() => void onImportZip()} style={styles.headerBtn}>
-            <Ionicons name="archive-outline" size={22} color={colors.accent} />
-          </Pressable>
-        </View>
-      </SafeAreaView>
+      <ScreenHeader
+        title="Folders"
+        subtitle={`${folders.length} folder${folders.length === 1 ? '' : 's'} · organize your vault`}
+        actions={
+          <>
+            <HeaderIconButton icon="create-outline" onPress={() => setCreating(true)} round />
+            <HeaderIconButton
+              icon="archive-outline"
+              onPress={() => void onImportZip()}
+              color={colors.accent}
+              round
+            />
+          </>
+        }
+      />
 
       <FlashList
         data={folders}
@@ -110,7 +111,9 @@ export default function FoldersScreen() {
             onPress={() => router.push(`/folder/${item.id}`)}
             onLongPress={() => onDelete(item)}
           >
-            <Ionicons name="folder" size={22} color={colors.accent} />
+            <View style={styles.rowIcon}>
+              <Ionicons name="folder" size={20} color={colors.accent} />
+            </View>
             <View style={styles.rowBody}>
               <Text numberOfLines={1} style={styles.rowName}>
                 {item.name}
@@ -148,31 +151,26 @@ export default function FoldersScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   screen: { flex: 1, backgroundColor: colors.bg },
-  headerSafe: { backgroundColor: colors.bg },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.md,
-    gap: spacing.md,
-  },
-  headerTitleWrap: { flex: 1 },
-  headerTitle: { color: colors.text, fontSize: 22, fontWeight: '700' },
-  headerCount: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-  headerBtn: { width: 34, alignItems: 'center' },
   listContent: { paddingHorizontal: spacing.sm, paddingBottom: 32 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.surface,
-    borderRadius: 12,
+    borderRadius: radius.md,
     padding: spacing.md,
     marginHorizontal: spacing.xs,
     marginVertical: 3,
     gap: spacing.md,
+  },
+  rowIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: radius.sm,
+    backgroundColor: colors.accentDim,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   rowBody: { flex: 1, gap: 2 },
   rowName: { color: colors.text, fontSize: 15, fontWeight: '500' },

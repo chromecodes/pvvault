@@ -1,12 +1,17 @@
+/* eslint-disable react-hooks/refs -- drag-select wrapper props are consumed
+ * during render (ref + responder handlers). */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View , useWindowDimensions } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert, Pressable, Text, View , useWindowDimensions } from 'react-native';
 import { FlashList , FlashListRef } from '@shopify/flash-list';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
+import { goBack } from '@/lib/nav';
 import { Thumb } from '@/components/Thumb';
-import { useDragSelection } from '@/hooks/useDragSelection';
+import { GridSkeleton } from '@/components/Skeleton';
+import { ScreenHeader, HeaderIconButton } from '@/components/ScreenHeader';
+import { MotionItem } from '@/components/motion';
+import { useGridDragSelect } from '@/hooks/useDragSelection';
 import { ViewerModal } from '@/components/ViewerModal';
 import { FolderPickerModal } from '@/components/FolderPickerModal';
 import { ImportProgressOverlay } from '@/components/ImportProgressOverlay';
@@ -23,7 +28,7 @@ import {
   moveItemsToFolder,
 } from '@/lib/db';
 import { importAssets, importZip, deleteItemFiles, isZipFile, type ImportProgress } from '@/lib/vault';
-import { colors, spacing } from '@/lib/theme';
+import { colors, spacing, createThemedStyles} from '@/lib/theme';
 import type { Folder, VaultItem } from '@/lib/types';
 
 /** Contents of one folder: subfolders + media grid, with select/move/delete. */
@@ -33,24 +38,21 @@ export default function FolderScreen() {
 
   const dataVersion = useVaultStore((s) => s.dataVersion);
   const bump = useVaultStore((s) => s.bump);
+  useVaultStore((s) => s.appearanceVersion);
   const { width: winWidth, height: winHeight } = useWindowDimensions();
-  const [selDragActive, setSelDragActive] = useState(false);
-  const [scrollEnabled, setScrollEnabled] = useState(true);
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
   const scrollYRef = useRef(0);
-  const listPageYRef = useRef(0);
-  const slotWRef = useRef(0);
-  const rowHRef = useRef(0);
-  const selAnchorRef = useRef(-1);
-  const selModeRef = useRef<'add' | 'remove'>('add');
-  const selLastIdxRef = useRef(-1);
 
   const [folder, setFolder] = useState<Folder | null>(null);
   const [subfolders, setSubfolders] = useState<Folder[]>([]);
   const [subCounts, setSubCounts] = useState<Map<string, number>>(new Map());
   const [items, setItems] = useState<VaultItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const displayItemsRef = useRef(items);
   const itemsRef = useRef(items);
+  const layoutSnapshotRef = useRef<{ x: number; y: number; w: number; h: number; index: number }[]>(
+    []
+  );
 
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -74,6 +76,7 @@ export default function FolderScreen() {
       setSubfolders(subs);
       setSubCounts(counts);
       setItems(folderItems);
+      setLoading(false);
     })();
     return () => {
       alive = false;
@@ -84,20 +87,6 @@ export default function FolderScreen() {
     displayItemsRef.current = items;
     itemsRef.current = items;
   }, [items]);
-
-  useEffect(() => {
-    slotWRef.current = Math.max(40, (winWidth - 24) / 3);
-    rowHRef.current = Math.max(40, (winWidth - 24) / 3) + 4;
-  }, [winWidth]);
-
-  const indexFromPoint = useCallback((pageX: number, pageY: number): number => {
-    const contentX = pageX - 14;
-    const contentY = pageY - listPageYRef.current + scrollYRef.current;
-    const col = Math.max(0, Math.min(2, Math.floor(contentX / slotWRef.current)));
-    const row = Math.max(0, Math.floor(contentY / rowHRef.current));
-    const idx = row * 3 + col;
-    return idx < itemsRef.current.length ? idx : -1;
-  }, [itemsRef]);
 
   const toggleSelected = (itemId: string) => {
     setSelected((prev) => {
@@ -207,53 +196,95 @@ export default function FolderScreen() {
     }
   };
 
-  const applyRange = useCallback(
-    (a: number, b: number, md: 'add' | 'remove') => {
-      setSelected((prev) => {
-        const next = new Set(prev);
-        for (let i = a; i <= b; i++) {
-          const it = items[i];
-          if (!it) continue;
-          if (md === 'add') next.add(it.id);
-          else next.delete(it.id);
+  const applyRange = useCallback((a: number, b: number, md: 'add' | 'remove') => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (let i = a; i <= b; i++) {
+        const it = itemsRef.current[i];
+        if (!it) continue;
+        if (md === 'add') next.add(it.id);
+        else next.delete(it.id);
+      }
+      return next;
+    });
+  }, []);
+
+  // Long-press enters select mode; dragging then range-selects neighbour cells.
+  const selectAt = (index: number): 'add' | 'remove' => {
+    const list = flashRef.current;
+    if (list) {
+      const n = displayItemsRef.current.length;
+      const snap: { x: number; y: number; w: number; h: number; index: number }[] = [];
+      for (let i = 0; i < n; i++) {
+        try {
+          const l = list.getLayout(i);
+          if (l && l.width > 0 && l.height > 0) {
+            snap.push({ x: l.x, y: l.y, w: l.width, h: l.height, index: i });
+          }
+        } catch {
+          break;
         }
-        return next;
-      });
+      }
+      layoutSnapshotRef.current = snap;
+    }
+    const item = itemsRef.current[index];
+    if (!item) return 'add';
+    const already = selected.has(item.id);
+    if (!selectMode) setSelectMode(true);
+    const mode: 'add' | 'remove' = already ? 'remove' : 'add';
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (mode === 'add') next.add(item.id);
+      else next.delete(item.id);
+      return next;
+    });
+    return mode;
+  };
+
+  const dragCellW = Math.max(40, (winWidth - 16) / 3);
+  const resolveIndex = useCallback(
+    (contentX: number, contentY: number, headerHeight: number) => {
+      // FlashList item coordinates exclude the list header, so restore it for
+      // snapshot hit-testing (the hook's contentY is header-adjusted).
+      const itemContentY = contentY + headerHeight;
+      const snap = layoutSnapshotRef.current;
+      for (let k = 0; k < snap.length; k++) {
+        const b = snap[k];
+        if (contentX >= b.x && contentX < b.x + b.w && itemContentY >= b.y && itemContentY < b.y + b.h) {
+          return b.index;
+        }
+      }
+      const col = Math.floor((contentX - 8) / dragCellW);
+      if (col < 0 || col >= 3) return -1;
+      const row = Math.floor(contentY / dragCellW);
+      const idx = row * 3 + col;
+      return idx >= 0 && idx < displayItemsRef.current.length ? idx : -1;
     },
-    [items]
+    [dragCellW]
   );
-  const { pan: selectPan } = useDragSelection({
-    itemsRef: itemsRef,
-    columns: 3,
-    slotW: Math.max(40, (winWidth - 24) / 3),
-    slotH: Math.max(40, (winWidth - 24) / 3) + 4,
-    contentPaddingX: 14,
-    contentPaddingTop: 0,
+  const drag = useGridDragSelect({
+    resolveIndex,
     scrollYRef,
-    edgeTopY: 140,
-    edgeBottomY: winHeight - 150,
-    setScrollEnabled,
-    onArm: () => {},
+    onArm: selectAt,
     onRange: applyRange,
-    onEnd: () => {},
-    edgeScroll: (dy) => {
+    onScrollBy: (dy) => {
       flashRef.current?.scrollToOffset({
         offset: Math.max(0, scrollYRef.current + dy),
         animated: false,
       });
     },
+    edgeTop: 150,
+    edgeBottom: winHeight - 190,
   });
 
-  const renderItem = ({ item }: { item: VaultItem }) => (
+  const renderItem = ({ item, index }: { item: VaultItem; index: number }) => (
+    <MotionItem index={index} style={styles.cell}>
     <Pressable
       onPress={() => onItemPress(item)}
-      onLongPress={() => {
-        if (!selectMode) {
-          setSelectMode(true);
-          setSelected(new Set([item.id]));
-        } else toggleSelected(item.id);
-      }}
-      style={styles.cell}
+      onLongPress={() => drag.begin(index)}
+      onPressOut={() => drag.endUnlessCaptured()}
+      delayLongPress={240}
+      style={styles.cellInner}
     >
       <Thumb
         item={item}
@@ -271,69 +302,65 @@ export default function FolderScreen() {
         </View>
       )}
     </Pressable>
+    </MotionItem>
   );
 
   const total = items.length + subfolders.reduce((acc, s) => acc + (subCounts.get(s.id) ?? 0), 0);
 
   return (
     <View style={styles.screen}>
-      <SafeAreaView edges={['top']} style={styles.headerSafe}>
-        {selectMode ? (
-          <View style={styles.header}>
-            <Pressable
-              hitSlop={12}
-              onPress={() => {
-                setSelectMode(false);
-                setSelected(new Set());
-              }}
-              style={styles.headerBtn}
-            >
-              <Ionicons name="close" size={24} color={colors.text} />
-            </Pressable>
-            <Text style={styles.headerTitle}>{selected.size} selected</Text>
-            <Pressable hitSlop={12} onPress={() => setShowFolderPicker(true)} style={styles.headerBtn}>
-              <Ionicons name="folder-open-outline" size={22} color={colors.text} />
-            </Pressable>
-            <Pressable hitSlop={12} onPress={confirmDelete} style={styles.headerBtn}>
-              <Ionicons name="trash-outline" size={22} color={colors.danger} />
-            </Pressable>
-          </View>
-        ) : (
-          <View style={styles.header}>
-            <Pressable hitSlop={12} onPress={() => router.back()} style={styles.headerBtn}>
-              <Ionicons name="arrow-back" size={24} color={colors.text} />
-            </Pressable>
-            <View style={styles.headerTitleWrap}>
-              <Text numberOfLines={1} style={styles.headerTitle}>
-                {folder?.name ?? '…'}
-              </Text>
-              <Text style={styles.headerCount}>
-                {items.length} item{items.length === 1 ? '' : 's'}
-                {subfolders.length > 0 ? ` · ${subfolders.length} folder${subfolders.length === 1 ? '' : 's'}` : ''}
-                {' · '}{total} total
-              </Text>
-            </View>
-            <Pressable hitSlop={10} onPress={() => setCreating(true)} style={styles.headerBtn}>
-              <Ionicons name="create-outline" size={22} color={colors.text} />
-            </Pressable>
-            <Pressable hitSlop={10} onPress={() => void onImportZip()} style={styles.headerBtn}>
-              <Ionicons name="archive-outline" size={22} color={colors.text} />
-            </Pressable>
-            <Pressable hitSlop={10} onPress={() => void onImport()} style={styles.headerBtn}>
-              <Ionicons name="add-circle-outline" size={24} color={colors.accent} />
-            </Pressable>
-          </View>
-        )}
-      </SafeAreaView>
+      {selectMode ? (
+        <ScreenHeader
+          title={`${selected.size} selected`}
+          onBack={() => {
+            setSelectMode(false);
+            setSelected(new Set());
+          }}
+          actions={
+            <>
+              <HeaderIconButton icon="folder-open-outline" onPress={() => setShowFolderPicker(true)} round />
+              <HeaderIconButton icon="trash-outline" color={colors.danger} onPress={confirmDelete} round />
+            </>
+          }
+        />
+      ) : (
+        <ScreenHeader
+          title={folder?.name ?? '…'}
+          subtitle={`${items.length} item${items.length === 1 ? '' : 's'}${
+            subfolders.length > 0
+              ? ` · ${subfolders.length} folder${subfolders.length === 1 ? '' : 's'}`
+              : ''
+          } · ${total} total`}
+          onBack={() => goBack('/folders')}
+          actions={
+            <>
+              <HeaderIconButton icon="create-outline" onPress={() => setCreating(true)} round />
+              <HeaderIconButton icon="archive-outline" onPress={() => void onImportZip()} round />
+              <HeaderIconButton
+                icon="add-circle-outline"
+                color={colors.accent}
+                onPress={() => void onImport()}
+                round
+              />
+            </>
+          }
+        />
+      )}
 
+      <View ref={drag.wrapRef} style={styles.listWrap} {...drag.wrapperProps}>
       <FlashList
         data={items}
         keyExtractor={(i) => i.id}
         numColumns={3}
         renderItem={renderItem}
+        scrollEnabled={!drag.active}
+        onScroll={(e) => {
+          scrollYRef.current = e.nativeEvent.contentOffset.y;
+        }}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={
-          subfolders.length > 0 ? (
+          <View {...drag.headerProps}>
+          {subfolders.length > 0 ? (
             <View style={styles.subfolders}>
               {subfolders.map((s) => (
                 <Pressable
@@ -361,10 +388,13 @@ export default function FolderScreen() {
               ))}
               <View style={styles.divider} />
             </View>
-          ) : null
+          ) : null}
+          </View>
         }
         ListEmptyComponent={
-          subfolders.length === 0 ? (
+          loading ? (
+            <GridSkeleton columns={3} count={9} />
+          ) : subfolders.length === 0 ? (
             <View style={styles.empty}>
               <Ionicons name="folder-open-outline" size={40} color={colors.textMuted} />
               <Text style={styles.emptyText}>This folder is empty. Import media or create subfolders.</Text>
@@ -372,40 +402,7 @@ export default function FolderScreen() {
           ) : null
         }
       />
-
-      {/* Selection drag overlay */}
-      {selDragActive && items.length > 0 && (
-        <View
-          style={styles.selOverlay}
-          onTouchMove={(e) => {
-            const { pageX, pageY } = e.nativeEvent;
-            const idx = indexFromPoint(pageX, pageY);
-            if (idx === selLastIdxRef.current || idx < 0) return;
-            selLastIdxRef.current = idx;
-            const a = Math.min(selAnchorRef.current, idx);
-            const b = Math.max(selAnchorRef.current, idx);
-            const md = selModeRef.current;
-            setSelected((prev) => {
-              const next = new Set(prev);
-              for (let i = a; i <= b; i++) {
-                const it = items[i];
-                if (!it) continue;
-                if (md === 'add') next.add(it.id);
-                else next.delete(it.id);
-              }
-              return next;
-            });
-            if (pageY < 140) flashRef.current?.scrollToOffset({ offset: Math.max(0, scrollYRef.current - 18), animated: false });
-            else if (pageY > winHeight - 200) flashRef.current?.scrollToOffset({ offset: scrollYRef.current + 18, animated: false });
-          }}
-          onTouchEnd={() => {
-            setSelDragActive(false);
-            setScrollEnabled(true);
-          }}
-        >
-          <View style={{ flex: 1 }} />
-        </View>
-      )}
+      </View>
 
       {showFolderPicker && (
         <FolderPickerModal
@@ -431,21 +428,9 @@ export default function FolderScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   screen: { flex: 1, backgroundColor: colors.bg },
-  headerSafe: { backgroundColor: colors.bg },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.md,
-    gap: spacing.md,
-  },
-  headerTitleWrap: { flex: 1 },
-  headerTitle: { color: colors.text, fontSize: 20, fontWeight: '700' },
-  headerCount: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-  headerBtn: { width: 34, alignItems: 'center' },
+  listWrap: { flex: 1 },
   listContent: { paddingHorizontal: spacing.sm, paddingBottom: 32 },
   subfolders: { paddingHorizontal: spacing.xs, paddingBottom: spacing.sm },
   subfolderRow: {
@@ -458,7 +443,8 @@ const styles = StyleSheet.create({
   subfolderName: { color: colors.text, fontSize: 15, flex: 1 },
   subfolderCount: { color: colors.textMuted, fontSize: 12, fontVariant: ['tabular-nums'] },
   divider: { height: 1, backgroundColor: colors.line, marginTop: spacing.xs },
-  cell: { flex: 1, padding: 2 },
+  cell: { flex: 1 },
+  cellInner: { flex: 1, padding: 2 },
   cellThumb: { aspectRatio: 1, width: '100%' },
   cellThumbSelected: { borderWidth: 2, borderColor: colors.accent },
   playBadge: {
@@ -488,5 +474,4 @@ const styles = StyleSheet.create({
   checkWrapOn: { backgroundColor: colors.accent, borderColor: colors.accent },
   empty: { alignItems: 'center', paddingTop: 90, paddingHorizontal: 40, gap: 10 },
   emptyText: { color: colors.textMuted, fontSize: 13, textAlign: 'center', lineHeight: 19 },
-  selOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100 },
 });

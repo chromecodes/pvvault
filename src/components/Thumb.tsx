@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { thumbFileFor } from '@/lib/vault';
 import { formatDuration } from '@/lib/format';
-import { colors } from '@/lib/theme';
+import { colors, createThemedStyles} from '@/lib/theme';
 import type { VaultItem } from '@/lib/types';
 
 /**
@@ -55,7 +55,7 @@ interface ThumbProps {
   showDuration?: boolean;
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   placeholder: {
     alignItems: 'center',
     justifyContent: 'center',

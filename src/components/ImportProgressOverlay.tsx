@@ -1,5 +1,5 @@
-import { ActivityIndicator, Modal, StyleSheet, Text, View } from 'react-native';
-import { colors, spacing } from '@/lib/theme';
+import { ActivityIndicator, Modal, Text, View } from 'react-native';
+import { colors, spacing, createThemedStyles} from '@/lib/theme';
 import type { ImportProgress } from '@/lib/types';
 
 interface Props {
@@ -16,20 +16,26 @@ export function ImportProgressOverlay({ visible, progress }: Props) {
           <Text style={styles.title}>
             {progress?.phase === 'extract' ? 'Extracting archive…' : 'Encrypting…'}
           </Text>
-          <Text style={styles.count}>{progress ? `${progress.done} / ${progress.total}` : ''}</Text>
+          <Text style={styles.count}>
+            {progress
+              ? progress.total > 0
+                ? `${progress.done} / ${progress.total}`
+                : `${progress.done} files`
+              : ''}
+          </Text>
           {progress?.current ? (
             <Text numberOfLines={1} style={styles.file}>
               {progress.current}
             </Text>
           ) : null}
-          <Text style={styles.note}>AES-256-GCM · on-device</Text>
+          <Text style={styles.note}>Stored on this device only</Text>
         </View>
       </View>
     </Modal>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.65)',

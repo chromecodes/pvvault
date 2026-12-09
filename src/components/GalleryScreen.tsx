@@ -1,3 +1,5 @@
+/* eslint-disable react-hooks/refs -- drag-select wrapper props are consumed
+ * during render (ref + responder handlers). */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -8,12 +10,18 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
+import { router } from 'expo-router';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { ScrollView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { Thumb } from './Thumb';
+import { GridSkeleton } from './Skeleton';
+import { useGridDragSelect } from '@/hooks/useDragSelection';
+import { useDuplicateSummary } from '@/hooks/useDuplicates';
+import { ScreenHeader, HeaderIconButton } from './ScreenHeader';
+import { MotionItem, useSheetMotion } from './motion';
+import Animated from 'react-native-reanimated';
 import { ViewerModal } from './ViewerModal';
 import { FolderPickerModal } from './FolderPickerModal';
 import { ImportProgressOverlay } from './ImportProgressOverlay';
@@ -22,8 +30,8 @@ import { useVaultStore, MAX_COLUMNS, MIN_COLUMNS } from '@/lib/store';
 import { importAssets, deleteItemFiles, type ImportProgress } from '@/lib/vault';
 import { deleteItemRows, hasEmbedding, moveItemsToFolder } from '@/lib/db';
 import { computeAndStoreEmbedding, rankBySimilarityTo, type SimilarityResult } from '@/lib/embeddings';
-import { formatBytes, formatDate } from '@/lib/format';
-import { colors, spacing } from '@/lib/theme';
+import { formatBytes, formatDate, formatDuration } from '@/lib/format';
+import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
 import type { GridStyle, MediaType, SortField, VaultItem, ViewMode } from '@/lib/types';
 
 const SORT_OPTIONS: [SortField, string][] = [
@@ -64,8 +72,82 @@ function ratioOf(item: VaultItem): number {
   return item.type === 'video' ? 16 / 9 : 1;
 }
 
+function clampRatio(r: number): number {
+  return Math.max(0.45, Math.min(2.4, r));
+}
+
+interface CellBox {
+  top: number;
+  index: number;
+  height: number;
+}
+export interface GridLayout {
+  cols: CellBox[][];
+  colWidth: number;
+}
+
+/** Fixed-shape grid: row-major columns of equal cells. */
+function gridColumns(count: number, columns: number, cellW: number, cellH: number): GridLayout {
+  const cols: CellBox[][] = Array.from({ length: columns }, () => []);
+  for (let i = 0; i < count; i++) {
+    cols[i % columns].push({ top: Math.floor(i / columns) * cellH, index: i, height: cellH });
+  }
+  return { cols, colWidth: cellW };
+}
+
+/** Masonry: greedily pack each item into the shortest column (checksum of
+ *  FlashList's default, non-optimized arrangement). Heights mirror the cell. */
+function masonryColumns(items: VaultItem[], columns: number, contentW: number): GridLayout {
+  const colWidth = contentW / columns;
+  const tileW = Math.max(40, colWidth - 4);
+  const heights = new Array(columns).fill(0);
+  const cols: CellBox[][] = Array.from({ length: columns }, () => []);
+  items.forEach((item, index) => {
+    const h = Math.round(tileW / clampRatio(ratioOf(item))) + 4;
+    let c = 0;
+    for (let i = 1; i < columns; i++) if (heights[i] < heights[c]) c = i;
+    cols[c].push({ top: heights[c], index, height: h });
+    heights[c] += h;
+  });
+  return { cols, colWidth };
+}
+
+/** Single-column list: uniform row pitch. */
+function listColumns(count: number, contentW: number, pitch: number): GridLayout {
+  const cols: CellBox[][] = [[]];
+  for (let i = 0; i < count; i++) cols[0].push({ top: i * pitch, index: i, height: pitch });
+  return { cols, colWidth: contentW };
+}
+
+/** Hit-test a content point against a layout (nearest cell when in a gap). */
+function indexInLayout(layout: GridLayout, padX: number, x: number, y: number): number {
+  const col = Math.floor((x - padX) / layout.colWidth);
+  if (col < 0 || col >= layout.cols.length) return -1;
+  const list = layout.cols[col];
+  if (list.length === 0) return -1;
+  let lo = 0;
+  let hi = list.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const e = list[mid];
+    if (y < e.top) hi = mid - 1;
+    else if (y >= e.top + e.height) lo = mid + 1;
+    else return e.index;
+  }
+  const a = list[Math.max(0, Math.min(list.length - 1, lo - 1))];
+  const b = list[Math.max(0, Math.min(list.length - 1, lo))];
+  if (!a) return b ? b.index : -1;
+  if (!b) return a.index;
+  const da = Math.abs(a.top + a.height / 2 - y);
+  const db = Math.abs(b.top + b.height / 2 - y);
+  return da <= db ? a.index : b.index;
+}
+
 export function GalleryScreen({ type, title }: { type: MediaType; title: string }) {
-  const items = useVaultItems(type);
+  const { items, loading } = useVaultItems(type);
+  const dup = useDuplicateSummary('image');
+  // Subscribe to appearance changes so themed icons/styles repaint immediately.
+  useVaultStore((s) => s.appearanceVersion);
   const viewMode = useVaultStore((s) => s.viewMode);
   const sortField = useVaultStore((s) => s.sortField);
   const sortDir = useVaultStore((s) => s.sortDir);
@@ -93,28 +175,12 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
   const scrollYRef = useRef(0);
-  const listPageYRef = useRef(0);
-  const slotWRef = useRef(0);
-  const rowHRef = useRef(0);
   const [pendingMoveIds, setPendingMoveIds] = useState<string[] | null>(null);
   const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const isGrid = viewMode === 'grid';
-  const [selDragActive, setSelDragActive] = useState(false);
-  const selAnchorRef = useRef(-1);
-  const selModeRef = useRef<'add' | 'remove'>('add');
-  const selLastIdxRef = useRef(-1);
-
-  useEffect(() => {
-    slotWRef.current = Math.max(40, (winWidth - 16) / columns);
-    const baseH = gridStyle === 'portrait'
-      ? (slotWRef.current * 4) / 3
-      : gridStyle === 'landscape'
-        ? (slotWRef.current * 3) / 4
-        : slotWRef.current;
-    rowHRef.current = baseH + 4;
-  }, [winWidth, columns, gridStyle]);
+  const isVideoTab = type === 'video';
 
   // Month filter first, then similarity ordering
   const baseItems = useMemo(
@@ -153,23 +219,40 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   }, [baseItems, sim, simSourceId, simActive]);
 
   const displayItemsRef = useRef(displayItems);
-  const selDragRef = useRef<{ startX: number; startY: number; mode: 'add' | 'remove'; moved: boolean } | null>(null);
-
-  const itemAtPoint = useCallback((pageX: number, pageY: number): number => {
-    const contentX = pageX - 10;
-    const contentY = pageY - listPageYRef.current + scrollYRef.current - 10;
-    const col = Math.max(0, Math.min(columns - 1, Math.floor(contentX / slotWRef.current)));
-    const row = Math.max(0, Math.floor(contentY / rowHRef.current));
-    const idx = row * columns + col;
-    return idx < displayItemsRef.current.length ? idx : -1;
-  }, [columns]);
   useEffect(() => {
     displayItemsRef.current = displayItems;
   }, [displayItems]);
 
-  useEffect(() => {
-    displayItemsRef.current = displayItems;
-  }, [displayItems]);
+  // Actual item positions captured when a drag starts (works for masonry too).
+  const layoutSnapshotRef = useRef<{ x: number; y: number; w: number; h: number; index: number }[]>(
+    []
+  );
+  const snapshotLayouts = useCallback(() => {
+    const list = flashRef.current;
+    if (!list) return;
+    const n = displayItemsRef.current.length;
+    let from = 0;
+    let to = n - 1;
+    try {
+      const vis = list.computeVisibleIndices();
+      from = Math.max(0, vis.startIndex - 200);
+      to = Math.min(n - 1, vis.endIndex + 200);
+    } catch {
+      /* list not laid out yet — use the full range */
+    }
+    const snap: { x: number; y: number; w: number; h: number; index: number }[] = [];
+    for (let i = from; i <= to; i++) {
+      try {
+        const l = list.getLayout(i);
+        if (l && l.width > 0 && l.height > 0) {
+          snap.push({ x: l.x, y: l.y, w: l.width, h: l.height, index: i });
+        }
+      } catch {
+        break;
+      }
+    }
+    layoutSnapshotRef.current = snap;
+  }, []);
 
   // Instagram-highlights-style month groups (covers = newest item of the month)
   const monthGroups = useMemo(() => {
@@ -288,15 +371,22 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     }
   };
 
-  const onItemLongPress = (item: VaultItem) => {
-    const idx = displayItems.findIndex((i) => i.id === item.id);
-    if (idx < 0) return;
+  // Enter select mode around a long-press. Returns whether the ensuing drag
+  // should add or remove (dragging from an already-selected cell deselects).
+  const selectAt = (index: number): 'add' | 'remove' => {
+    snapshotLayouts();
+    const item = displayItems[index];
+    if (!item) return 'add';
+    const already = selected.has(item.id);
     if (!selectMode) setSelectMode(true);
-    selAnchorRef.current = idx;
-    selModeRef.current = selected.has(item.id) ? 'remove' : 'add';
-    selLastIdxRef.current = idx;
-    setSelected((prev) => new Set([...prev, item.id]));
-    setSelDragActive(true);
+    const mode: 'add' | 'remove' = already ? 'remove' : 'add';
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (mode === 'add') next.add(item.id);
+      else next.delete(item.id);
+      return next;
+    });
+    return mode;
   };
 
   const toggleSelected = (id: string) => {
@@ -308,35 +398,86 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     });
   };
 
-  // PC-style drag selection (uniform grids, select mode only)
-  const applyRange = useCallback(
-    (a: number, b: number, md: 'add' | 'remove') => {
-      setSelected((prev) => {
-        const next = new Set(prev);
-        for (let i = a; i <= b; i++) {
-          const it = displayItemsRef.current[i];
-          if (!it) continue;
-          if (md === 'add') next.add(it.id);
-          else next.delete(it.id);
+  // Range select used by the drag gesture.
+  const applyRange = useCallback((a: number, b: number, md: 'add' | 'remove') => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (let i = a; i <= b; i++) {
+        const it = displayItemsRef.current[i];
+        if (!it) continue;
+        if (md === 'add') next.add(it.id);
+        else next.delete(it.id);
+      }
+      return next;
+    });
+  }, []);
+
+  // Drag-select hit-testing layout — recomputed when items or shape change.
+  // Uniform grids, list and masonry all resolve to a column of cell boxes.
+  const contentW = Math.max(40, winWidth - 16);
+  const videoCardH = Math.round(contentW * (9 / 16)) + 56;
+  const layout = useMemo<GridLayout>(() => {
+    if (isVideoTab && viewMode === 'grid') {
+      return gridColumns(displayItems.length, 1, contentW, videoCardH);
+    }
+    if (viewMode === 'list') return listColumns(displayItems.length, contentW, 78);
+    if (gridStyle === 'masonry') return masonryColumns(displayItems, columns, contentW);
+    const aspect = gridStyle === 'portrait' ? 3 / 4 : gridStyle === 'landscape' ? 4 / 3 : 1;
+    const cellW = contentW / columns;
+    const cellH = Math.round((cellW - 4) / aspect) + 4;
+    return gridColumns(displayItems.length, columns, cellW, cellH);
+  }, [isVideoTab, videoCardH, viewMode, gridStyle, columns, contentW, displayItems]);
+
+  const resolveIndex = useCallback(
+    (contentX: number, contentY: number, headerHeight: number) => {
+      // FlashList getLayout() positions are relative to the item content
+      // (after its header); the drag hook's contentY is header-adjusted, so add
+      // the measured header back for snapshot hit-testing.
+      const itemContentY = contentY + headerHeight;
+      const snap = layoutSnapshotRef.current;
+      for (let k = 0; k < snap.length; k++) {
+        const b = snap[k];
+        if (contentX >= b.x && contentX < b.x + b.w && itemContentY >= b.y && itemContentY < b.y + b.h) {
+          return b.index;
         }
-        return next;
+      }
+      return indexInLayout(layout, 8, contentX, contentY);
+    },
+    [layout]
+  );
+
+  const drag = useGridDragSelect({
+    resolveIndex,
+    scrollYRef,
+    onArm: selectAt,
+    onRange: applyRange,
+    onScrollBy: (dy) => {
+      flashRef.current?.scrollToOffset({
+        offset: Math.max(0, scrollYRef.current + dy),
+        animated: false,
       });
     },
-    []
-  );
+    edgeTop: 150,
+    edgeBottom: winHeight - 190,
+  });
+
+  const onLongPressCell = (index: number) => drag.begin(index);
+  const sortMotion = useSheetMotion(() => setSortMenuOpen(false));
+
   // Pinch to resize grid density (zoom in => fewer, larger cells).
   // runOnJS(true): the callback calls JS store actions — must not be workletized.
 
   const tileWidth = Math.max(40, (winWidth - 16) / columns - 4);
-  const clampRatio = (r: number) => Math.max(0.45, Math.min(2.4, r));
 
-  const renderGridCell = ({ item }: { item: VaultItem }) => {
+  const renderGridCell = ({ item, index }: { item: VaultItem; index: number }) => {
     const percent = simPercent(item.id);
     const aspect = STYLE_ASPECT[gridStyle as Exclude<GridStyle, 'masonry'>];
     return (
       <Pressable
         onPress={() => onItemPress(item)}
-        onLongPress={() => onItemLongPress(item)}
+        onLongPress={() => onLongPressCell(index)}
+        onPressOut={() => drag.endUnlessCaptured()}
+        delayLongPress={240}
         style={({ pressed }) => [styles.cell, pressed && styles.cellPressed]}
       >
         <Thumb
@@ -363,13 +504,15 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     );
   };
 
-  const renderMasonryCell = ({ item }: { item: VaultItem }) => {
+  const renderMasonryCell = ({ item, index }: { item: VaultItem; index: number }) => {
     const percent = simPercent(item.id);
     const height = Math.round(tileWidth / clampRatio(ratioOf(item)));
     return (
       <Pressable
         onPress={() => onItemPress(item)}
-        onLongPress={() => onItemLongPress(item)}
+        onLongPress={() => onLongPressCell(index)}
+        onPressOut={() => drag.endUnlessCaptured()}
+        delayLongPress={240}
         style={({ pressed }) => [styles.cell, pressed && styles.cellPressed]}
       >
         <Thumb
@@ -396,12 +539,14 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     );
   };
 
-  const renderRow = ({ item }: { item: VaultItem }) => {
+  const renderRow = ({ item, index }: { item: VaultItem; index: number }) => {
     const percent = simPercent(item.id);
     return (
       <Pressable
         onPress={() => onItemPress(item)}
-        onLongPress={() => onItemLongPress(item)}
+        onLongPress={() => onLongPressCell(index)}
+        onPressOut={() => drag.endUnlessCaptured()}
+        delayLongPress={240}
         style={[styles.row, selected.has(item.id) && styles.rowSelected]}
       >
         <Thumb item={item} style={styles.rowThumb} radius={8} />
@@ -426,8 +571,57 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     );
   };
 
-  const renderItem = ({ item }: { item: VaultItem }) =>
-    viewMode === 'list' ? renderRow({ item }) : gridStyle === 'masonry' ? renderMasonryCell({ item }) : renderGridCell({ item });
+  const renderVideoCard = ({ item, index }: { item: VaultItem; index: number }) => (
+    <Pressable
+      onPress={() => onItemPress(item)}
+      onLongPress={() => onLongPressCell(index)}
+      onPressOut={() => drag.endUnlessCaptured()}
+      delayLongPress={240}
+      style={({ pressed }) => [
+        styles.videoCard,
+        selected.has(item.id) && styles.videoCardSelected,
+        pressed && { opacity: 0.85 },
+      ]}
+    >
+      <View style={styles.videoThumbWrap}>
+        <Thumb item={item} radius={0} style={StyleSheet.absoluteFill} showDuration={false} />
+        <View style={styles.videoPlay}>
+          <Ionicons name="play" size={26} color="#fff" />
+        </View>
+        {item.duration_ms ? (
+          <View style={styles.videoDuration}>
+            <Text style={styles.videoDurationText}>{formatDuration(item.duration_ms)}</Text>
+          </View>
+        ) : null}
+        {selectMode ? (
+          <View style={[styles.checkWrap, selected.has(item.id) && styles.checkWrapOn]}>
+            {selected.has(item.id) && <Ionicons name="checkmark" size={14} color="#fff" />}
+          </View>
+        ) : null}
+      </View>
+      <View style={styles.videoMeta}>
+        <Text numberOfLines={1} style={styles.videoName}>
+          {item.name}
+        </Text>
+        <Text numberOfLines={1} style={styles.videoSub}>
+          {item.width && item.height ? `${item.width}×${item.height} · ` : ''}
+          {formatBytes(item.size)}
+        </Text>
+      </View>
+    </Pressable>
+  );
+
+  const renderItem = ({ item, index }: { item: VaultItem; index: number }) => (
+    <MotionItem index={index} style={styles.motionCell}>
+      {isVideoTab && viewMode === 'grid'
+        ? renderVideoCard({ item, index })
+        : viewMode === 'list'
+          ? renderRow({ item, index })
+          : gridStyle === 'masonry'
+            ? renderMasonryCell({ item, index })
+            : renderGridCell({ item, index })}
+    </MotionItem>
+  );
 
   const highlights = !selectMode && monthGroups.length >= 1 ? (
     <View style={styles.highlights}>
@@ -459,48 +653,55 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   return (
     <View style={styles.screen}>
       {/* Header */}
-      <SafeAreaView edges={['top']} style={styles.headerSafe}>
-        {selectMode ? (
-          <View style={styles.header}>
-            <Pressable hitSlop={12} onPress={exitSelect} style={styles.headerBtn}>
-              <Ionicons name="close" size={24} color={colors.text} />
-            </Pressable>
-            <Text style={styles.headerTitle}>{selected.size} selected</Text>
-            <Pressable hitSlop={12} onPress={() => setShowFolderPicker(true)} style={styles.headerBtn}>
-              <Ionicons name="folder-open-outline" size={22} color={colors.text} />
-            </Pressable>
-            <Pressable hitSlop={12} onPress={confirmDelete} style={styles.headerBtn}>
-              <Ionicons name="trash-outline" size={22} color={colors.danger} />
-            </Pressable>
-          </View>
-        ) : (
-          <View style={styles.header}>
-            <View style={styles.headerTitleWrap}>
-              <Text style={styles.headerTitle}>{title}</Text>
-              <Text style={styles.headerCount}>
-                {baseItems.length} item{baseItems.length === 1 ? '' : 's'} · encrypted
-              </Text>
-            </View>
-            <Pressable hitSlop={10} onPress={() => setSortMenuOpen(true)} style={styles.headerBtn}>
-              <Ionicons name="options-outline" size={22} color={colors.text} />
-            </Pressable>
-            <Pressable
-              hitSlop={10}
-              onPress={() => setViewMode((viewMode === 'grid' ? 'list' : 'grid') as ViewMode)}
-              style={styles.headerBtn}
-            >
-              <Ionicons
-                name={viewMode === 'grid' ? 'list-outline' : 'grid-outline'}
-                size={22}
-                color={colors.text}
+      {selectMode ? (
+        <ScreenHeader
+          title={`${selected.size} selected`}
+          onBack={exitSelect}
+          actions={
+            <>
+              <HeaderIconButton
+                icon="folder-open-outline"
+                onPress={() => setShowFolderPicker(true)}
+                round
               />
-            </Pressable>
-            <Pressable hitSlop={10} onPress={() => void onImport()} style={styles.headerBtn}>
-              <Ionicons name="add-circle-outline" size={24} color={colors.accent} />
-            </Pressable>
-          </View>
-        )}
-      </SafeAreaView>
+              <HeaderIconButton icon="trash-outline" color={colors.danger} onPress={confirmDelete} round />
+            </>
+          }
+        />
+      ) : (
+        <ScreenHeader
+          title={title}
+          subtitle={`${baseItems.length} item${baseItems.length === 1 ? '' : 's'} · encrypted`}
+          actions={
+            <>
+              {type === 'image' && dup.groups > 0 ? (
+                <Pressable
+                  hitSlop={8}
+                  onPress={() => router.push('/duplicates')}
+                  style={({ pressed }) => [styles.dupBtn, pressed && { opacity: 0.6 }]}
+                >
+                  <Ionicons name="copy-outline" size={20} color={colors.accent} />
+                  <View style={styles.dupBadge}>
+                    <Text style={styles.dupBadgeText}>{dup.items}</Text>
+                  </View>
+                </Pressable>
+              ) : null}
+              <HeaderIconButton icon="options-outline" onPress={() => setSortMenuOpen(true)} round />
+              <HeaderIconButton
+                icon={viewMode === 'grid' ? 'list-outline' : 'grid-outline'}
+                onPress={() => setViewMode((viewMode === 'grid' ? 'list' : 'grid') as ViewMode)}
+                round
+              />
+              <HeaderIconButton
+                icon="add-circle-outline"
+                color={colors.accent}
+                onPress={() => void onImport()}
+                round
+              />
+            </>
+          }
+        />
+      )}
 
       {/* Active filters */}
       {monthFilter ? (
@@ -521,94 +722,55 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       ) : null}
 
       {/* Content */}
-      <View style={styles.listWrap}>
+      <View ref={drag.wrapRef} style={styles.listWrap} {...drag.wrapperProps}>
           <FlashList
-            scrollEnabled={!selDragActive}
+            scrollEnabled={!drag.active}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
-            }}
-            onLayout={(e) => {
-              listPageYRef.current = e.nativeEvent.layout.y;
             }}
             ref={flashRef}
             key={`${viewMode}-${gridStyle}-${columns}`}
             data={displayItems}
-            numColumns={viewMode === 'grid' ? columns : 1}
+            numColumns={viewMode === 'grid' ? (isVideoTab ? 1 : columns) : 1}
             masonry={isGrid && gridStyle === 'masonry'}
             renderItem={renderItem}
             keyExtractor={(i) => i.id}
             contentContainerStyle={styles.listContent}
-            ListHeaderComponent={highlights}
+            ListHeaderComponent={<View {...drag.headerProps}>{highlights}</View>}
             ListEmptyComponent={
-              <View style={styles.empty}>
-                <Ionicons name="lock-closed-outline" size={44} color={colors.textMuted} />
-                <Text style={styles.emptyTitle}>{monthFilter ? 'Nothing this month' : 'Your vault is empty'}</Text>
-                <Text style={styles.emptyText}>
-                  {monthFilter
-                    ? 'No media was added in this month.'
-                    : 'Everything you import is encrypted on this device and visible only here.'}
-                </Text>
-                {!monthFilter && (
-                  <Pressable style={styles.emptyButton} onPress={() => void onImport()}>
-                    <Ionicons name="add" size={18} color="#fff" />
-                    <Text style={styles.emptyButtonText}>Import media</Text>
-                  </Pressable>
-                )}
-              </View>
+              loading ? (
+                <GridSkeleton columns={viewMode === 'grid' ? columns : 1} count={18} />
+              ) : (
+                <View style={styles.empty}>
+                  <Ionicons name="lock-closed-outline" size={44} color={colors.textMuted} />
+                  <Text style={styles.emptyTitle}>{monthFilter ? 'Nothing this month' : 'Your vault is empty'}</Text>
+                  <Text style={styles.emptyText}>
+                    {monthFilter
+                      ? 'No media was added in this month.'
+                      : 'Everything you import is encrypted on this device and visible only here.'}
+                  </Text>
+                  {!monthFilter && (
+                    <Pressable style={styles.emptyButton} onPress={() => void onImport()}>
+                      <Ionicons name="add" size={18} color="#fff" />
+                      <Text style={styles.emptyButtonText}>Import media</Text>
+                    </Pressable>
+                  )}
+                </View>
+              )
             }
           />
         </View>
-
-      {/* Selection drag overlay — captures ALL touches when active, preventing scroll */}
-      {selDragActive && (
-        <View
-          style={styles.selOverlay}
-          onStartShouldSetResponder={() => true}
-          onMoveShouldSetResponder={() => true}
-          onTouchMove={(e) => {
-            const { pageX, pageY } = e.nativeEvent;
-            const contentX = pageX - 10;
-            const contentY = pageY - listPageYRef.current + scrollYRef.current - 10;
-            const col = Math.max(0, Math.min(columns - 1, Math.floor(contentX / slotWRef.current)));
-            const row = Math.max(0, Math.floor(contentY / rowHRef.current));
-            const idx = Math.min(displayItems.length - 1, row * columns + col);
-            if (idx === selLastIdxRef.current || idx < 0) return;
-            selLastIdxRef.current = idx;
-            const a = Math.min(selAnchorRef.current, idx);
-            const b = Math.max(selAnchorRef.current, idx);
-            const md = selModeRef.current;
-            setSelected((prev) => {
-              const next = new Set(prev);
-              for (let i = a; i <= b; i++) {
-                const it = displayItems[i];
-                if (!it) continue;
-                if (md === 'add') next.add(it.id);
-                else next.delete(it.id);
-              }
-              return next;
-            });
-            // edge auto-scroll
-            if (pageY < 140) flashRef.current?.scrollToOffset({ offset: Math.max(0, scrollYRef.current - 18), animated: false });
-            else if (pageY > winHeight - 200) flashRef.current?.scrollToOffset({ offset: scrollYRef.current + 18, animated: false });
-          }}
-          onTouchEnd={() => {
-            setSelDragActive(false);
-          }}
-        >
-          <View style={{ flex: 1 }} />
-        </View>
-      )}
-
 
       {/* Sort + view options menu */}
       <Modal
         visible={sortMenuOpen}
         transparent
-        animationType="fade"
-        onRequestClose={() => setSortMenuOpen(false)}
+        animationType="none"
+        onRequestClose={sortMotion.close}
       >
-        <Pressable style={styles.backdrop} onPress={() => setSortMenuOpen(false)}>
-          <View style={styles.menuCard}>
+        <Animated.View style={[styles.backdrop, sortMotion.backdropStyle]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={sortMotion.close} />
+          <Animated.View style={[styles.menuCard, sortMotion.dialogStyle]}>
             <Text style={styles.menuTitle}>Sort by</Text>
             {SORT_OPTIONS.map(([field, label]) => (
               <Pressable
@@ -693,8 +855,8 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
                 <Text style={styles.menuHint}>Tip: pinch the grid to resize</Text>
               </>
             ) : null}
-          </View>
-        </Pressable>
+          </Animated.View>
+        </Animated.View>
       </Modal>
 
       {/* Import progress overlay */}
@@ -728,24 +890,68 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   screen: { flex: 1, backgroundColor: colors.bg },
-  headerSafe: { backgroundColor: colors.bg },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.md,
-    gap: spacing.md,
-  },
-  headerTitleWrap: { flex: 1 },
-  headerTitle: { color: colors.text, fontSize: 22, fontWeight: '700' },
-  headerCount: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-  headerBtn: { width: 34, alignItems: 'center' },
   listWrap: { flex: 1 },
+  motionCell: { flex: 1 },
+  videoCard: {
+    marginHorizontal: spacing.xs,
+    marginVertical: spacing.xs,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    backgroundColor: colors.surface,
+  },
+  videoCardSelected: { borderWidth: 2, borderColor: colors.accent },
+  videoThumbWrap: { width: '100%', aspectRatio: 16 / 9, backgroundColor: colors.surfaceElevated },
+  videoPlay: {
+    position: 'absolute',
+    alignSelf: 'center',
+    top: '50%',
+    marginTop: -26,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoDuration: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  videoDurationText: { color: '#fff', fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  videoMeta: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: 2 },
+  videoName: { color: colors.text, fontSize: 14, fontWeight: '600' },
+  videoSub: { color: colors.textMuted, fontSize: 12 },
+  dupBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.lineSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dupBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: colors.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dupBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800' },
   listContent: { paddingHorizontal: spacing.sm, paddingBottom: 32 },
-  selOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100 },
   filterChip: {
     flexDirection: 'row',
     alignItems: 'center',

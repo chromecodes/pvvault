@@ -1,15 +1,28 @@
 import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { colors, spacing } from '@/lib/theme';
+import { colors, spacing, createThemedStyles} from '@/lib/theme';
+import { useSheetMotion } from './motion';
+import Animated from 'react-native-reanimated';
 
 interface Props {
   title: string;
   placeholder?: string;
+  description?: string;
+  secure?: boolean;
+  submitLabel?: string;
   onClose: () => void;
   onSubmit: (text: string) => void;
 }
 
-export function TextInputModal({ title, placeholder, onClose, onSubmit }: Props) {
+export function TextInputModal({
+  title,
+  placeholder,
+  description,
+  secure,
+  submitLabel,
+  onClose,
+  onSubmit,
+}: Props) {
   const [text, setText] = useState('');
 
   const close = () => {
@@ -24,11 +37,15 @@ export function TextInputModal({ title, placeholder, onClose, onSubmit }: Props)
     close();
   };
 
+  const motion = useSheetMotion(close);
+
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.card} onPress={() => {}}>
+    <Modal visible transparent animationType="none" onRequestClose={motion.close}>
+      <Animated.View style={[styles.backdrop, motion.backdropStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={motion.close} />
+        <Animated.View style={[styles.card, motion.dialogStyle]}>
           <Text style={styles.title}>{title}</Text>
+          {description ? <Text style={styles.description}>{description}</Text> : null}
           <TextInput
             style={styles.input}
             value={text}
@@ -37,6 +54,7 @@ export function TextInputModal({ title, placeholder, onClose, onSubmit }: Props)
             placeholderTextColor={colors.textMuted}
             autoFocus
             autoCorrect={false}
+            secureTextEntry={secure}
             onSubmitEditing={submit}
           />
           <View style={styles.buttons}>
@@ -45,17 +63,17 @@ export function TextInputModal({ title, placeholder, onClose, onSubmit }: Props)
             </Pressable>
             <Pressable style={[styles.button, !text.trim() && styles.buttonDisabled]} onPress={submit}>
               <Text style={[styles.buttonText, { color: colors.accent }, !text.trim() && { opacity: 0.4 }]}>
-                Create
+                {submitLabel ?? 'Create'}
               </Text>
             </Pressable>
           </View>
-        </Pressable>
-      </Pressable>
+        </Animated.View>
+      </Animated.View>
     </Modal>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = createThemedStyles({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.65)',
@@ -70,6 +88,7 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   title: { color: colors.text, fontSize: 16, fontWeight: '600' },
+  description: { color: colors.textMuted, fontSize: 13, lineHeight: 18, marginTop: -4 },
   input: {
     backgroundColor: colors.surface,
     borderRadius: 10,

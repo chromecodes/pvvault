@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useVideoPlayer, VideoView } from 'expo-video';
+import { Alert, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import PagerView from 'react-native-pager-view';
 import Animated, {
   useAnimatedStyle,
@@ -10,11 +9,15 @@ import Animated, {
 import { Ionicons } from '@expo/vector-icons';
 import { deleteItemFiles, mediaFileFor } from '@/lib/vault';
 import { deleteItemRows, getFolder } from '@/lib/db';
+import { parseFileMeta } from '@/lib/metadata';
+import { parseExifDate } from '@/lib/exif';
 import { useVaultStore } from '@/lib/store';
-import { colors, spacing } from '@/lib/theme';
+import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
 import { formatBytes, formatDate, formatDuration } from '@/lib/format';
 import type { VaultItem } from '@/lib/types';
 import { ZoomableImage } from './ZoomableImage';
+import { VideoPlayer } from './VideoPlayer';
+import { useSheetMotion } from './motion';
 
 interface ViewerProps {
   items: VaultItem[];
@@ -29,6 +32,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   const [chrome, setChrome] = useState(true);
   const [showInfo, setShowInfo] = useState(false);
   const bump = useVaultStore((s) => s.bump);
+  useVaultStore((s) => s.appearanceVersion);
   const item = items[page];
   const isVideo = item?.type === 'video';
 
@@ -89,18 +93,25 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
           pageMargin={10}
           onPageSelected={(e) => setPage(e.nativeEvent.position)}
         >
-          {items.map((it, idx) => (
-            <Animated.View key={it.id} style={[styles.pageWrap, pageStyle]}>
-              <MediaPage
-                item={it}
-                shouldLoad={Math.abs(idx - page) <= 1}
-                isActive={idx === page}
-                onTap={() => setChrome((c) => !c)}
-                onDismissDrag={onDismissDrag}
-                onDismissEnd={onDismissEnd}
-              />
-            </Animated.View>
-          ))}
+          {items.map((it, idx) => {
+            // Only mount media for nearby pages — a vault can hold thousands of
+            // items and rendering every player/image would stall the viewer.
+            const near = Math.abs(idx - page) <= 2;
+            return (
+              <Animated.View key={it.id} style={[styles.pageWrap, pageStyle]}>
+                {near ? (
+                  <MediaPage
+                    item={it}
+                    shouldLoad={Math.abs(idx - page) <= 1}
+                    isActive={idx === page}
+                    onTap={() => setChrome((c) => !c)}
+                    onDismissDrag={onDismissDrag}
+                    onDismissEnd={onDismissEnd}
+                  />
+                ) : null}
+              </Animated.View>
+            );
+          })}
         </PagerView>
 
         {/* Top chrome */}
@@ -200,7 +211,8 @@ function MediaPage({
   onDismissEnd?: (dy: number, vy: number) => void;
 }) {
   if (item.type === 'video') {
-    return <VideoPage item={item} shouldLoad={shouldLoad} isActive={isActive} />;
+    if (!shouldLoad) return <View style={styles.center} />;
+    return <VideoPage item={item} isActive={isActive} />;
   }
   return <ImagePage item={item} shouldLoad={shouldLoad} onTap={onTap} onDismissDrag={onDismissDrag} onDismissEnd={onDismissEnd} />;
 }
@@ -245,34 +257,102 @@ function ImagePage({
   );
 }
 
-function VideoPage({
-  item,
-  shouldLoad,
-  isActive,
-}: {
-  item: VaultItem;
-  shouldLoad: boolean;
-  isActive: boolean;
-}) {
-  const file = mediaFileFor(item);
-  const player = useVideoPlayer(file.exists && shouldLoad ? file.uri : null, (p) => {
-    p.loop = false;
-  });
+function VideoPage({ item, isActive }: { item: VaultItem; isActive: boolean }) {
+  return <VideoPlayer item={item} isActive={isActive} />;
+}
 
-  useEffect(() => {
-    if (!isActive) player.pause();
-  }, [isActive, player]);
+const ORIENTATION: Record<number, string> = {
+  1: 'Normal',
+  2: 'Mirror horizontal',
+  3: 'Rotate 180°',
+  4: 'Mirror vertical',
+  5: 'Mirror horizontal + 270° CW',
+  6: 'Rotate 90° CW',
+  7: 'Mirror horizontal + 90° CW',
+  8: 'Rotate 270° CW',
+};
+const EXPOSURE_PROGRAM: Record<number, string> = {
+  0: 'Not defined',
+  1: 'Manual',
+  2: 'Program AE',
+  3: 'Aperture priority',
+  4: 'Shutter priority',
+  5: 'Creative',
+  6: 'Action',
+  7: 'Portrait',
+  8: 'Landscape',
+};
+const METERING: Record<number, string> = {
+  0: 'Unknown',
+  1: 'Average',
+  2: 'Center-weighted',
+  3: 'Spot',
+  4: 'Multi-spot',
+  5: 'Pattern',
+  6: 'Partial',
+  255: 'Other',
+};
 
-  return (
-    <View style={styles.videoWrap}>
-      <VideoView
-        player={player}
-        contentFit="contain"
-        nativeControls
-        style={styles.video}
-      />
-    </View>
-  );
+function round1(value: unknown): string {
+  const v = Number(value);
+  if (!Number.isFinite(v)) return String(value);
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
+function formatExposure(t: unknown): string | null {
+  const v = Number(t);
+  if (!Number.isFinite(v) || v <= 0) return null;
+  return v >= 1 ? `${round1(v)} s` : `1/${Math.round(1 / v)} s`;
+}
+
+function formatStamp(s: string): string {
+  const t = parseExifDate(s);
+  return t ? formatDate(t) : s;
+}
+
+/** Human-readable rendering of a single EXIF field. */
+function exifDisplay(name: string, value: string | number): string {
+  const num = Number(value);
+  switch (name) {
+    case 'ExposureTime':
+      return formatExposure(value) ?? String(value);
+    case 'FNumber':
+      return `f/${round1(value)}`;
+    case 'ApertureValue':
+    case 'MaxApertureValue':
+      return Number.isFinite(num) ? `f/${round1(Math.pow(2, num / 2))}` : String(value);
+    case 'FocalLength':
+    case 'FocalLengthIn35mmFormat':
+      return `${round1(value)} mm`;
+    case 'ExposureCompensation':
+      return `${num >= 0 ? '+' : ''}${round1(value)} EV`;
+    case 'Orientation':
+      return ORIENTATION[num] ?? String(value);
+    case 'ResolutionUnit':
+      return num === 2 ? 'inches' : num === 3 ? 'cm' : String(value);
+    case 'Flash':
+      return num === 0 ? 'Did not fire' : num & 1 ? 'Fired' : 'Did not fire';
+    case 'ExposureProgram':
+      return EXPOSURE_PROGRAM[num] ?? String(value);
+    case 'MeteringMode':
+      return METERING[num] ?? String(value);
+    case 'WhiteBalance':
+      return num === 0 ? 'Auto' : num === 1 ? 'Manual' : String(value);
+    case 'ExposureMode':
+      return ['Auto', 'Manual', 'Bracket'][num] ?? String(value);
+    case 'SceneCaptureType':
+      return ['Standard', 'Landscape', 'Portrait', 'Night'][num] ?? String(value);
+    case 'ColorSpace':
+      return num === 1 ? 'sRGB' : num === 0xffff ? 'Adobe RGB' : String(value);
+    case 'GPSAltitude':
+      return `${round1(value)} m`;
+    case 'DateTime':
+    case 'DateTimeOriginal':
+    case 'DateTimeDigitized':
+      return formatStamp(String(value));
+    default:
+      return String(value);
+  }
 }
 
 function InfoSheet({
@@ -284,9 +364,9 @@ function InfoSheet({
   onClose: () => void;
   onMove?: () => void;
 }) {
-  const [folderName, setFolderName] = useState<string | null>(
-    item.folder_id ? null : 'Unfiled'
-  );
+  const [folderName, setFolderName] = useState<string | null>(item.folder_id ? null : 'Unfiled');
+  const [copied, setCopied] = useState<string | null>(null);
+  const [rawOpen, setRawOpen] = useState(false);
 
   useEffect(() => {
     if (!item.folder_id) return;
@@ -301,51 +381,224 @@ function InfoSheet({
     };
   }, [item]);
 
+  const meta = parseFileMeta(item.meta_json);
+  const exif = meta?.exif ?? null;
+  const extras = meta?.extras ?? null;
+  const sidecar = meta?.sidecar ?? null;
+
+  const copy = async (key: string, value: string) => {
+    try {
+      const Clipboard = await import('expo-clipboard');
+      await Clipboard.setStringAsync(value);
+      setCopied(key);
+      setTimeout(() => setCopied((c) => (c === key ? null : c)), 1200);
+    } catch {
+      try {
+        await Share.share({ message: value });
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  const fileRows: [string, string][] = [
+    ['Type', item.type === 'video' ? 'Video' : 'Image'],
+    ['Size', formatBytes(item.size)],
+    ...(item.width && item.height
+      ? ([['Dimensions', `${item.width} × ${item.height}`]] as [string, string][])
+      : []),
+    ...(item.mime ? ([['Format', item.mime]] as [string, string][]) : []),
+    ...(item.ext ? ([['Extension', item.ext.toUpperCase()]] as [string, string][]) : []),
+    ...(item.duration_ms
+      ? ([['Duration', formatDuration(item.duration_ms)]] as [string, string][])
+      : []),
+    ...(item.date_taken ? ([['Taken', formatDate(item.date_taken)]] as [string, string][]) : []),
+    ['Added', formatDate(item.date_added)],
+    ['Folder', folderName ?? '…'],
+  ];
+
+  const exifList: [string, string][] = exif
+    ? Object.entries(exif).map(([k, v]) => [k, exifDisplay(k, v)])
+    : [];
+  const extraList = extras ? Object.entries(extras) : [];
+
+  const allText = [
+    `# ${item.name}`,
+    '',
+    ...fileRows.map(([l, v]) => `${l}: ${v}`),
+    ...(exifList.length ? ['', '[EXIF]', ...exifList.map(([l, v]) => `${l}: ${v}`)] : []),
+    ...(extraList.length ? ['', '[Metadata]', ...extraList.map(([l, v]) => `${l}: ${v}`)] : []),
+  ].join('\n');
+  const motion = useSheetMotion(onClose);
+
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.sheetBackdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={() => {}}>
+    <Modal visible transparent animationType="none" onRequestClose={motion.close}>
+      <Animated.View style={[styles.sheetBackdrop, motion.backdropStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={motion.close} />
+        <Animated.View style={[styles.sheet, motion.sheetStyle]}>
           <View style={styles.sheetHandle} />
-          <Text numberOfLines={1} style={styles.sheetTitle}>
-            {item.name}
-          </Text>
-          <View style={styles.infoRows}>
-            <InfoRow label="Type" value={item.type === 'video' ? 'Video' : 'Image'} />
-            <InfoRow label="Size" value={formatBytes(item.size)} />
-            {item.width && item.height ? (
-              <InfoRow label="Dimensions" value={`${item.width} × ${item.height}`} />
-            ) : null}
-            {item.duration_ms ? (
-              <InfoRow label="Duration" value={formatDuration(item.duration_ms)} />
-            ) : null}
-            <InfoRow label="Added" value={formatDate(item.date_added)} />
-            <InfoRow label="Folder" value={folderName ?? '…'} />
-            <InfoRow label="Encryption" value="App sandbox + device encryption" />
-          </View>
-          {onMove && (
-            <Pressable style={styles.sheetMoveBtn} onPress={onMove}>
-              <Ionicons name="folder-open-outline" size={18} color={colors.accent} />
-              <Text style={styles.sheetMoveText}>Move to folder</Text>
+          <View style={styles.sheetHeader}>
+            <Text numberOfLines={1} style={styles.sheetTitle}>
+              {item.name}
+            </Text>
+            <Pressable style={styles.copyAllBtn} onPress={() => void copy('__all__', allText)}>
+              <Ionicons
+                name={copied === '__all__' ? 'checkmark' : 'copy-outline'}
+                size={15}
+                color={copied === '__all__' ? colors.ok : colors.accent}
+              />
+              <Text style={[styles.copyAllText, copied === '__all__' && { color: colors.ok }]}>
+                {copied === '__all__' ? 'Copied' : 'Copy all'}
+              </Text>
             </Pressable>
-          )}
-        </Pressable>
-      </Pressable>
+          </View>
+
+          <ScrollView
+            style={styles.sheetScroll}
+            contentContainerStyle={{ gap: spacing.lg }}
+            showsVerticalScrollIndicator={false}
+          >
+            <DetailSection title="File">
+              {fileRows.map(([label, value]) => (
+                <DetailRow
+                  key={label}
+                  id={`file:${label}`}
+                  label={label}
+                  value={value}
+                  copied={copied}
+                  onCopy={copy}
+                />
+              ))}
+            </DetailSection>
+
+            {exifList.length > 0 ? (
+              <DetailSection title={`EXIF · ${exifList.length} fields`}>
+                {exifList.map(([label, value]) => (
+                  <DetailRow
+                    key={label}
+                    id={`exif:${label}`}
+                    label={label}
+                    value={value}
+                    copied={copied}
+                    onCopy={copy}
+                  />
+                ))}
+              </DetailSection>
+            ) : null}
+
+            {extraList.length > 0 ? (
+              <DetailSection title={`Metadata · ${extraList.length} fields`}>
+                {extraList.map(([label, value]) => (
+                  <DetailRow
+                    key={label}
+                    id={`meta:${label}`}
+                    label={label}
+                    value={String(value)}
+                    copied={copied}
+                    onCopy={copy}
+                  />
+                ))}
+              </DetailSection>
+            ) : null}
+
+            {sidecar ? (
+              <DetailSection title="Metadata file">
+                <View style={styles.detailRow}>
+                  <View style={styles.detailText}>
+                    <Text style={styles.detailLabel}>{sidecar.name}</Text>
+                    <Text style={styles.detailValue}>
+                      {sidecar.path ? 'Saved with this item' : 'Not saved'} · {sidecar.text.length}{' '}
+                      chars
+                    </Text>
+                  </View>
+                  <Pressable
+                    hitSlop={8}
+                    style={styles.copyBtn}
+                    onPress={() => void copy('__raw__', sidecar.text)}
+                  >
+                    <Ionicons
+                      name={copied === '__raw__' ? 'checkmark' : 'copy-outline'}
+                      size={16}
+                      color={copied === '__raw__' ? colors.ok : colors.textMuted}
+                    />
+                  </Pressable>
+                </View>
+                <Pressable onPress={() => setRawOpen((o) => !o)} style={styles.rawToggle}>
+                  <Ionicons
+                    name={rawOpen ? 'chevron-up' : 'chevron-down'}
+                    size={14}
+                    color={colors.textMuted}
+                  />
+                  <Text style={styles.rawToggleText}>
+                    {rawOpen ? 'Hide raw file' : 'Show raw file'}
+                  </Text>
+                </Pressable>
+                {rawOpen ? (
+                  <View style={styles.sidecarBox}>
+                    <Text selectable style={styles.sidecarText}>
+                      {sidecar.text}
+                    </Text>
+                  </View>
+                ) : null}
+              </DetailSection>
+            ) : null}
+
+            {onMove ? (
+              <Pressable style={styles.sheetMoveBtn} onPress={onMove}>
+                <Ionicons name="folder-open-outline" size={18} color={colors.accent} />
+                <Text style={styles.sheetMoveText}>Move to folder</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        </Animated.View>
+      </Animated.View>
     </Modal>
   );
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+function DetailSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <View style={styles.infoRow}>
-      <Text style={styles.infoLabel}>{label}</Text>
-      <Text numberOfLines={1} style={styles.infoValue}>
-        {value}
-      </Text>
+    <View style={styles.detailSection}>
+      <Text style={styles.sectionLabel}>{title}</Text>
+      <View style={styles.detailRows}>{children}</View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
+function DetailRow({
+  id,
+  label,
+  value,
+  copied,
+  onCopy,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  copied: string | null;
+  onCopy: (id: string, value: string) => void;
+}) {
+  const done = copied === id;
+  return (
+    <View style={styles.detailRow}>
+      <View style={styles.detailText}>
+        <Text style={styles.detailLabel}>{label}</Text>
+        <Text selectable style={styles.detailValue}>
+          {value}
+        </Text>
+      </View>
+      <Pressable hitSlop={8} style={styles.copyBtn} onPress={() => onCopy(id, value)}>
+        <Ionicons
+          name={done ? 'checkmark' : 'copy-outline'}
+          size={16}
+          color={done ? colors.ok : colors.textMuted}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = createThemedStyles({
   root: { flex: 1, backgroundColor: '#000' },
   pager: { flex: 1 },
   pageWrap: { flex: 1 },
@@ -391,6 +644,7 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 30,
     gap: spacing.md,
+    height: '92%',
   },
   sheetHandle: {
     alignSelf: 'center',
@@ -400,11 +654,52 @@ const styles = StyleSheet.create({
     backgroundColor: colors.line,
     marginBottom: 4,
   },
-  sheetTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
-  infoRows: { gap: 8 },
-  infoRow: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.lg },
-  infoLabel: { color: colors.textMuted, fontSize: 13 },
-  infoValue: { color: colors.text, fontSize: 13, fontWeight: '500', flexShrink: 1 },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  sheetTitle: { color: colors.text, fontSize: 17, fontWeight: '700', flex: 1 },
+  copyAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  copyAllText: { color: colors.accent, fontSize: 12, fontWeight: '700' },
+  sheetScroll: { flex: 1, marginTop: spacing.xs },
+  sectionLabel: {
+    color: colors.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  detailSection: { gap: 8 },
+  detailRows: { gap: spacing.md },
+  detailRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  detailText: { flex: 1, gap: 2 },
+  detailLabel: { color: colors.textMuted, fontSize: 11, fontWeight: '600', letterSpacing: 0.3 },
+  detailValue: { color: colors.text, fontSize: 14, lineHeight: 20 },
+  copyBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+  },
+  sidecarBox: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.lineSoft,
+    borderRadius: 10,
+    padding: spacing.md,
+    maxHeight: 200,
+  },
+  sidecarText: { color: colors.text, fontSize: 12, lineHeight: 17 },
+  rawToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
+  rawToggleText: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
   sheetMoveBtn: {
     flexDirection: 'row',
     alignItems: 'center',
