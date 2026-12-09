@@ -3,6 +3,23 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.1] - 2026-12-10
+
+### Added
+- **Background multi-zip import** — pick many `.zip` archives at once (Folders tab
+  or inside a folder); they import strictly one at a time in the background while
+  the vault stays usable, driven by a non-blocking progress banner and a new
+  **Import queue** screen (per-archive status, live progress, cancel, clear
+  finished).
+- **Resumable imports** — the queue and per-entry progress persist in the
+  encrypted database (schema v10); if the app is killed mid-import, unfinished
+  archives resume on the next launch without re-importing completed files.
+- **Device-safe pacing** — streaming extraction with event-loop yields between
+  chunks/files; TFLite embeddings are deferred to a low-priority backfill pass
+  after each archive, so the heaviest CPU work never overlaps extraction.
+- **Update channel baked in** — `extra.updateManifestUrl` now points at the
+  self-hosted Tailscale update server, enabling in-app patch updates.
+
 ## [Unreleased]
 
 ### Added

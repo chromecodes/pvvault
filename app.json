@@ -2,7 +2,7 @@
   "expo": {
     "name": "PVVault",
     "slug": "pvvault",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "runtimeVersion": "1.0.0",
     "updates": {
       "enabled": true,
@@ -28,7 +28,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.pvvault.app",
-      "versionCode": 1,
+      "versionCode": 2,
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES"
       ]
@@ -74,7 +74,7 @@
       "expo-image"
     ],
     "extra": {
-      "updateManifestUrl": ""
+      "updateManifestUrl": "https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json"
     },
     "experiments": {
       "typedRoutes": true,
