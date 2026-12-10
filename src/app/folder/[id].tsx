@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Text, View , useWindowDimensions } from 'react-native';
 import { FlashList , FlashListRef } from '@shopify/flash-list';
+import { FastScroller, type FastScrollerHandle } from '@/components/FastScroller';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -43,6 +44,7 @@ export default function FolderScreen() {
   useVaultStore((s) => s.appearanceVersion);
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
+  const fastScrollRef = useRef<FastScrollerHandle>(null);
   const scrollYRef = useRef(0);
 
   const [folder, setFolder] = useState<Folder | null>(null);
@@ -386,6 +388,7 @@ export default function FolderScreen() {
         scrollEnabled={!drag.active}
         onScroll={(e) => {
           scrollYRef.current = e.nativeEvent.contentOffset.y;
+          fastScrollRef.current?.onScrollEvent(e.nativeEvent);
         }}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={
@@ -432,6 +435,7 @@ export default function FolderScreen() {
           ) : null
         }
       />
+      <FastScroller ref={fastScrollRef} scrollRef={flashRef} items={items} />
       </View>
 
       {showFolderPicker && (

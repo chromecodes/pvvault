@@ -8,7 +8,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { deleteItemFiles, mediaFileFor } from '@/lib/vault';
-import { deleteItemRows, getFolder } from '@/lib/db';
+import { deleteItemRows, getFolder, setFavorite } from '@/lib/db';
 import { parseFileMeta } from '@/lib/metadata';
 import { parseExifDate } from '@/lib/exif';
 import { useVaultStore } from '@/lib/store';
@@ -36,6 +36,21 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   useVaultStore((s) => s.appearanceVersion);
   const item = items[page];
   const isVideo = item?.type === 'video';
+
+  // Favorite star: optimistic local mirror + DB write, so the heart flips
+  // instantly and the grid picks it up on the next bump().
+  const [favOverrides, setFavOverrides] = useState<Record<string, boolean>>({});
+  const isFav = item ? (favOverrides[item.id] ?? !!item.favorite) : false;
+  const toggleFavorite = () => {
+    if (!item) return;
+    const next = !isFav;
+    setFavOverrides((m) => ({ ...m, [item.id]: next }));
+    void setFavorite(item.id, next)
+      .then(() => bump())
+      .catch(() => {
+        setFavOverrides((m) => ({ ...m, [item.id]: !next }));
+      });
+  };
 
   // Consume the hardware/gesture back press while the viewer is open. RN's
   // Modal normally routes back to onRequestClose, but on some devices the
@@ -147,7 +162,17 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
                 {items.length > 0 ? `${page + 1} / ${items.length}` : ''}
               </Text>
             </View>
-            <View style={styles.topBtn} />
+            {item ? (
+              <Pressable hitSlop={12} onPress={toggleFavorite} style={styles.topBtn}>
+                <Ionicons
+                  name={isFav ? 'heart' : 'heart-outline'}
+                  size={24}
+                  color={isFav ? '#ff5d73' : '#fff'}
+                />
+              </Pressable>
+            ) : (
+              <View style={styles.topBtn} />
+            )}
           </View>
         )}
 

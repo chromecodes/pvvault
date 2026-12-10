@@ -45,6 +45,8 @@ export interface VaultItem {
   folder_id: string | null;
   /** JSON blob of extracted EXIF + sidecar metadata (see {@link FileMeta}) */
   meta_json: string | null;
+  /** 1 = favorited (starred) by the user; 0 = not. Filterable in the gallery. */
+  favorite: number;
 }
 
 export interface Folder {

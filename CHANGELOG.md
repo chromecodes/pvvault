@@ -23,14 +23,23 @@ versioning is [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Favorites** — star images with a heart in the viewer (shared by every
+  gallery and folder screen); a heart filter in the Images/Videos header shows
+  only favorites, and favorited items carry a small heart badge on their grid
+  thumbnails. Stored in the encrypted DB (schema v12) and included in backups.
+- **Fast scroll extender** — a finger-friendly drag handle on the right edge of
+  the Images/Videos/folder galleries (appears from 30 items); dragging jumps
+  proportionally through the list with a live month bubble (e.g. "Mar 2024").
 - **On-device diagnostics flight recorder** — Settings → Diagnostics: a rolling
   activity log (screen navigation, gallery/folder/story load timings, import
   queue transitions, app lifecycle, low-memory warnings, JS-timer heartbeat
   gaps, and crash traces) persisted in the encrypted DB (schema v11) and
   exportable via Copy or Share. Built to trace the intermittent gray screen.
-- **Stuck-loading detection** — gallery and folder loads log start/end/fail
-  with durations and warn when a load stays unresolved past 8s; the Stories
-  screen logs its focus rAF scheduling, exposing stalled JS-timer callbacks.
+- **Stuck-loading detection + self-healing** — gallery and folder loads log
+  start/end/fail with durations, warn when unresolved past 5s, and then retry
+  automatically instead of showing permanent skeletons; the Stories screen
+  logs its focus rAF scheduling with a timer fallback, exposing and surviving
+  stalled JS-timer callbacks.
 - **Update prompt on open** — the launch update check now fires earlier and
   re-checks on every return to the foreground; when a newer standalone APK is
   available, a slide-up sheet shows the release notes (changelog) with a

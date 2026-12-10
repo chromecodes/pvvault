@@ -258,6 +258,7 @@ export async function importFiles(
         content_hash: hash,
         folder_id: file.folderId,
         meta_json: Object.keys(meta).length > 0 ? JSON.stringify(meta) : null,
+        favorite: 0,
       };
       await insertItem(item);
 

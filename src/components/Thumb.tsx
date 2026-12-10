@@ -44,6 +44,11 @@ export function Thumb({ item, style, radius = 10, showDuration = true }: ThumbPr
           <Text style={styles.durationText}>{formatDuration(item.duration_ms)}</Text>
         </View>
       ) : null}
+      {item.favorite ? (
+        <View style={styles.favBadge} pointerEvents="none">
+          <Ionicons name="heart" size={11} color="#fff" />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -56,6 +61,17 @@ interface ThumbProps {
 }
 
 const styles = createThemedStyles({
+  favBadge: {
+    position: 'absolute',
+    left: 4,
+    top: 4,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   placeholder: {
     alignItems: 'center',
     justifyContent: 'center',

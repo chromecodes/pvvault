@@ -20,6 +20,7 @@ import { GridSkeleton } from './Skeleton';
 import { useGridDragSelect } from '@/hooks/useDragSelection';
 import { useDuplicateSummary } from '@/hooks/useDuplicates';
 import { ScreenHeader, HeaderIconButton } from './ScreenHeader';
+import { FastScroller, type FastScrollerHandle } from './FastScroller';
 import { MotionItem, useSheetMotion } from './motion';
 import Animated from 'react-native-reanimated';
 import { ViewerModal } from './ViewerModal';
@@ -174,7 +175,9 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const flashRef = useRef<FlashListRef<VaultItem>>(null);
+  const fastScrollRef = useRef<FastScrollerHandle>(null);
   const scrollYRef = useRef(0);
+  const [favOnly, setFavOnly] = useState(false);
   const [pendingMoveIds, setPendingMoveIds] = useState<string[] | null>(null);
   const [sim, setSim] = useState<{ sourceId: string; result: SimilarityResult } | null>(null);
   const { width: winWidth, height: winHeight } = useWindowDimensions();
@@ -207,16 +210,22 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
 
   const simActive = !!(sim && sim.sourceId === simSourceId && simSourceId);
 
+  // Favorites filter narrows the working set before similarity ordering.
+  const favItems = useMemo(
+    () => (favOnly ? baseItems.filter((i) => !!i.favorite) : baseItems),
+    [baseItems, favOnly]
+  );
+
   const displayItems = useMemo(() => {
-    if (!simActive || !sim) return baseItems;
+    if (!simActive || !sim) return favItems;
     const orderMap = new Map(sim.result.rankedIds.map((id, i) => [id, i]));
-    const source = baseItems.filter((i) => i.id === simSourceId);
-    const ranked = baseItems
+    const source = favItems.filter((i) => i.id === simSourceId);
+    const ranked = favItems
       .filter((i) => orderMap.has(i.id))
       .sort((a, b) => orderMap.get(a.id)! - orderMap.get(b.id)!);
-    const rest = baseItems.filter((i) => !orderMap.has(i.id) && i.id !== simSourceId);
+    const rest = favItems.filter((i) => !orderMap.has(i.id) && i.id !== simSourceId);
     return [...source, ...ranked, ...rest];
-  }, [baseItems, sim, simSourceId, simActive]);
+  }, [favItems, sim, simSourceId, simActive]);
 
   const displayItemsRef = useRef(displayItems);
   useEffect(() => {
@@ -671,7 +680,11 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       ) : (
         <ScreenHeader
           title={title}
-          subtitle={`${baseItems.length} item${baseItems.length === 1 ? '' : 's'} · encrypted`}
+          subtitle={
+            favOnly
+              ? `${displayItems.length} favorite${displayItems.length === 1 ? '' : 's'} · filtered`
+              : `${baseItems.length} item${baseItems.length === 1 ? '' : 's'} · encrypted`
+          }
           actions={
             <>
               {type === 'image' && dup.groups > 0 ? (
@@ -686,6 +699,12 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
                   </View>
                 </Pressable>
               ) : null}
+              <HeaderIconButton
+                icon={favOnly ? 'heart' : 'heart-outline'}
+                color={favOnly ? '#ff5d73' : colors.text}
+                onPress={() => setFavOnly((v) => !v)}
+                round
+              />
               <HeaderIconButton icon="options-outline" onPress={() => setSortMenuOpen(true)} round />
               <HeaderIconButton
                 icon={viewMode === 'grid' ? 'list-outline' : 'grid-outline'}
@@ -727,6 +746,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
             scrollEnabled={!drag.active}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
+              fastScrollRef.current?.onScrollEvent(e.nativeEvent);
             }}
             ref={flashRef}
             key={`${viewMode}-${gridStyle}-${columns}`}
@@ -742,14 +762,22 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
                 <GridSkeleton columns={viewMode === 'grid' ? columns : 1} count={18} />
               ) : (
                 <View style={styles.empty}>
-                  <Ionicons name="lock-closed-outline" size={44} color={colors.textMuted} />
-                  <Text style={styles.emptyTitle}>{monthFilter ? 'Nothing this month' : 'Your vault is empty'}</Text>
-                  <Text style={styles.emptyText}>
-                    {monthFilter
-                      ? 'No media was added in this month.'
-                      : 'Everything you import is encrypted on this device and visible only here.'}
+                  <Ionicons
+                    name={favOnly ? 'heart-outline' : 'lock-closed-outline'}
+                    size={44}
+                    color={colors.textMuted}
+                  />
+                  <Text style={styles.emptyTitle}>
+                    {favOnly ? 'No favorites yet' : monthFilter ? 'Nothing this month' : 'Your vault is empty'}
                   </Text>
-                  {!monthFilter && (
+                  <Text style={styles.emptyText}>
+                    {favOnly
+                      ? 'Tap the heart in the image viewer to add favorites.'
+                      : monthFilter
+                        ? 'No media was added in this month.'
+                        : 'Everything you import is encrypted on this device and visible only here.'}
+                  </Text>
+                  {!monthFilter && !favOnly && (
                     <Pressable style={styles.emptyButton} onPress={() => void onImport()}>
                       <Ionicons name="add" size={18} color="#fff" />
                       <Text style={styles.emptyButtonText}>Import media</Text>
@@ -759,6 +787,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
               )
             }
           />
+          <FastScroller ref={fastScrollRef} scrollRef={flashRef} items={displayItems} />
         </View>
 
       {/* Sort + view options menu */}

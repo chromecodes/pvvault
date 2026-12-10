@@ -18,7 +18,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 11;
+const DB_VERSION = 12;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -188,6 +188,13 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_diag_ts ON diag_log(ts);
     `);
   }
+  if (current < 12) {
+    // Favorites: a single user-applied star per item, filterable in galleries.
+    await db.execAsync(`
+      ALTER TABLE items ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS idx_items_favorite ON items(favorite) WHERE favorite = 1;
+    `);
+  }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
 }
 
@@ -253,7 +260,7 @@ export function sortSql(field: SortField, dir: SortDir): string {
 // ---------- items ----------
 
 const ITEM_COLUMNS =
-  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id, meta_json';
+  'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id, meta_json, favorite';
 
 export async function listItems(type: MediaType, field: SortField, dir: SortDir): Promise<VaultItem[]> {
   const db = await getDb();
@@ -274,7 +281,7 @@ export async function listItemsInFolder(folderId: string, field: SortField, dir:
 export async function insertItem(item: VaultItem): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    `INSERT INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       item.id,
       item.type,
@@ -292,6 +299,7 @@ export async function insertItem(item: VaultItem): Promise<void> {
       item.content_hash,
       item.folder_id,
       item.meta_json,
+      item.favorite ?? 0,
     ]
   );
 }
@@ -364,7 +372,7 @@ export async function restoreBackupData(data: VaultBackupData): Promise<number> 
     }
     for (const item of data.items ?? []) {
       await db.runAsync(
-        `INSERT OR REPLACE INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO items (${ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           item.id,
           item.type,
@@ -382,6 +390,7 @@ export async function restoreBackupData(data: VaultBackupData): Promise<number> 
           item.content_hash,
           item.folder_id,
           item.meta_json,
+          item.favorite ?? 0,
         ]
       );
     }
@@ -561,6 +570,22 @@ export async function hasEmbedding(id: string): Promise<boolean> {
     [id]
   );
   return (row?.n ?? 0) > 0;
+}
+
+// ---------- favorites ----------
+
+export async function setFavorite(id: string, favorite: boolean): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE items SET favorite = ? WHERE id = ?', [favorite ? 1 : 0, id]);
+}
+
+export async function countFavorites(type: MediaType): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM items WHERE type = ? AND favorite = 1',
+    [type]
+  );
+  return row?.n ?? 0;
 }
 
 // ---------- folders ----------
