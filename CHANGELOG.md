@@ -3,6 +3,41 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.2] - 2026-12-10
+
+### Added
+- **Favorites** — star images with a heart in the viewer (shared by every
+  gallery and folder screen); a heart filter in the Images/Videos header shows
+  only favorites, and favorited items carry a small heart badge on their grid
+  thumbnails. Stored in the encrypted DB (schema v12) and included in backups.
+- **Fast scroll extender** — a finger-friendly drag handle on the right edge of
+  the Images/Videos/folder galleries (appears from 30 items); dragging jumps
+  proportionally through the list with a live month bubble (e.g. "Mar 2024").
+- **On-device diagnostics flight recorder** — Settings → Diagnostics: a rolling
+  activity log (screen navigation, gallery/folder/story load timings, import
+  queue transitions, app lifecycle, low-memory warnings, JS-timer heartbeat
+  gaps, and crash traces) persisted in the encrypted DB (schema v11) and
+  exportable via Copy or Share. Built to trace the intermittent gray screen.
+- **Update prompt on open** — the launch update check fires early and re-checks
+  on every return to the foreground; when a newer standalone APK is available,
+  a slide-up sheet shows the release notes (changelog) with a **Download
+  update** action (live progress, SHA-256 verified) and **Not now** (remembers
+  the dismissed version — a newer build re-prompts).
+
+### Fixed
+- **Gray screen after back gesture from the image viewer** — screens now
+  self-heal: gallery and folder loads that stay unresolved past 5s retry
+  automatically instead of showing permanent skeletons; the Stories rebuild
+  gets a timer fallback when its focus rAF callback stalls; the viewer consumes
+  the hardware/gesture back press so the edge swipe can't pop the screen
+  underneath an open modal.
+
+### Changed
+- **Indexing held until the whole import queue drains** — TFLite embeddings no
+  longer run after every archive; one low-priority indexing pass covers all
+  imported archives (plus anything left un-embedded by a crash) once the last
+  zip finishes.
+
 ## [1.0.1] - 2026-12-10
 
 ### Added
@@ -19,90 +54,6 @@ versioning is [SemVer](https://semver.org/).
   after each archive, so the heaviest CPU work never overlaps extraction.
 - **Update channel baked in** — `extra.updateManifestUrl` now points at the
   self-hosted Tailscale update server, enabling in-app patch updates.
-
-## [Unreleased]
-
-### Added
-- **Favorites** — star images with a heart in the viewer (shared by every
-  gallery and folder screen); a heart filter in the Images/Videos header shows
-  only favorites, and favorited items carry a small heart badge on their grid
-  thumbnails. Stored in the encrypted DB (schema v12) and included in backups.
-- **Fast scroll extender** — a finger-friendly drag handle on the right edge of
-  the Images/Videos/folder galleries (appears from 30 items); dragging jumps
-  proportionally through the list with a live month bubble (e.g. "Mar 2024").
-- **On-device diagnostics flight recorder** — Settings → Diagnostics: a rolling
-  activity log (screen navigation, gallery/folder/story load timings, import
-  queue transitions, app lifecycle, low-memory warnings, JS-timer heartbeat
-  gaps, and crash traces) persisted in the encrypted DB (schema v11) and
-  exportable via Copy or Share. Built to trace the intermittent gray screen.
-- **Stuck-loading detection + self-healing** — gallery and folder loads log
-  start/end/fail with durations, warn when unresolved past 5s, and then retry
-  automatically instead of showing permanent skeletons; the Stories screen
-  logs its focus rAF scheduling with a timer fallback, exposing and surviving
-  stalled JS-timer callbacks.
-- **Update prompt on open** — the launch update check now fires earlier and
-  re-checks on every return to the foreground; when a newer standalone APK is
-  available, a slide-up sheet shows the release notes (changelog) with a
-  **Download update** action (live progress, SHA-256 verified) and **Not now**
-  (remembers the dismissed version — a newer build re-prompts).
-
-### Changed
-- **Indexing held until the whole import queue drains** — TFLite embeddings no
-  longer run after every archive; one low-priority indexing pass covers all
-  imported archives (plus anything left un-embedded by a crash) once the last
-  zip finishes.
-
-### Added
-- **OTA app updates** — added `expo-updates` and **Settings → App updates** to
-  check the configured EAS Update channel, download an available bundle, and
-  restart into it. Includes `app.json` runtime/channel config and `eas.json`
-  development/preview/production profiles.
-- **Standalone APK updates** — **Settings → Standalone APK** checks an HTTPS
-  `update.json`, downloads a signed APK with progress, and launches Android's
-  installer via `expo-intent-launcher`. Added `expo-application`,
-  `REQUEST_INSTALL_PACKAGES`, APK build types in `eas.json`, and
-  `docs/update-manifest.example.json`.
-- **APK update hardening** — manifests now require a 64-hex `sha256`; downloads
-  are verified (size + digest via `sha256File`) before the installer opens, and
-  mismatched APKs are deleted. Plain HTTP is allowed only for private/LAN hosts;
-  stale cached APKs are cleaned up. Updates are offered whenever
-  `versionCode` is newer (a `minSupportedVersionCode` check no longer hides
-  them). Added `scripts/serve-update.mjs` (zero-dependency publisher/server), a
-  launch-time update check, a runtime-editable update-server URL, and an
-  "Install unknown apps" settings shortcut. Vitest coverage for the updater.
-
-### Fixed
-- **Release APK build** — set `web.output` to `static`; the `"server"` SSR export
-  pulled native-only modules into the server bundle and failed
-  `:app:createBundleReleaseJsAndAssets` with `getEnforcing` of undefined.
-
-### Fixed
-- **Theme icons update immediately** — appearance changes now notify screens via
-  `appearanceVersion` without incrementing `dataVersion`, so icons repaint
-  without an app restart and without re-clustering stories.
-- **Story navigation lag** — story rebuilding is deferred until after the
-  navigation frame, and appearance changes no longer trigger unnecessary rebuilds.
-- **Drag-select hitboxes** now account for FlashList item coordinates excluding
-  the list header, so dragging selects the cell actually under the finger.
-- **File info sheet** uses 92% of screen height with a flexing scroll area.
-
-### Added
-- **Appearance customization** — Settings now includes seven theme presets
-  (Violet/Slate grey/Dim black/Ocean/Emerald/Sunset/Rose), Cozy/Compact layout density, and default
-  gallery column/shape controls. Themes apply live via `themeId`/`density` in the
-  encrypted preferences store; `createThemedStyles` remaps styles and inline
-  accents, and navigation/tab palettes follow the selected theme.
-- **Motion system** — shared, GPU-driven UI motion (`components/motion.tsx`):
-  capped staggered list entrances, slide/fade bottom sheets (with animated
-  dismiss), scale-in dialogs, and spring press feedback. Screen headers animate
-  in, story cards/pages fade in, and root/tabs use slide/fade transitions.
-- **Merge stories** — a git-merge action in the story player opens a sheet listing
-  the other stories; picking one folds it into the current story: member sets
-  union (A's frames first), references from both are kept (A's first), and the
-  combined sequence is re-grouped around them. The merge persists in a new
-  `story_merges` table (DB v9), so clustering keeps the combined story together
-  across rebuilds and grouping-threshold changes. Source stories' pin/order rows
-  are cleaned up. (`src/lib/story-merge.ts`, `src/components/MergeSheet.tsx`.)
 
 ## [1.0.0] — 2026-11-13
 
