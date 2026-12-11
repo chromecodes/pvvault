@@ -31,27 +31,27 @@ const vecs = new Map<string, Float32Array>([
 ]);
 
 describe('orderClusterWithGroups', () => {
-  it('keeps every member when there are no pins', () => {
-    const out = orderCluster(all, vecs, []);
+  it('keeps every member when there are no pins', async () => {
+    const out = await orderCluster(all, vecs, []);
     expect(out).toHaveLength(7);
     expect(new Set(ids(out))).toEqual(new Set(ids(all)));
   });
 
-  it('puts a single reference first, its matches next, then the rest', () => {
-    const { items, groupStarts } = orderClusterWithGroups(all, vecs, ['A']);
+  it('puts a single reference first, its matches next, then the rest', async () => {
+    const { items, groupStarts } = await orderClusterWithGroups(all, vecs, ['A']);
     expect(items).toHaveLength(7);
     expect(items[0].id).toBe('A');
     expect(ids(items).slice(1, 3)).toEqual(['nearA1', 'nearA2']);
     expect(groupStarts).toEqual([0, 3]);
   });
 
-  it('creates one segment per reference', () => {
-    const { items, groupStarts } = orderClusterWithGroups(all, vecs, ['A', 'B']);
+  it('creates one segment per reference', async () => {
+    const { items, groupStarts } = await orderClusterWithGroups(all, vecs, ['A', 'B']);
     expect(ids(items)).toEqual(['A', 'nearA1', 'nearA2', 'B', 'nearB1', 'mid', 'noise']);
     expect(groupStarts).toEqual([0, 3, 5]);
   });
 
-  it('sends a shared frame to the closest reference', () => {
+  it('sends a shared frame to the closest reference', async () => {
     const unit = (x: number, y: number) => {
       const n = Math.hypot(x, y);
       return new Float32Array([x / n, y / n]);
@@ -64,7 +64,7 @@ describe('orderClusterWithGroups', () => {
       ['R2', unit(0.98, 0.199)],
       ['shared', unit(0.97, 0.24)],
     ]);
-    const { items } = orderClusterWithGroups([r1, r2, shared], cv, ['R1', 'R2'], 0.8);
+    const { items } = await orderClusterWithGroups([r1, r2, shared], cv, ['R1', 'R2'], 0.8);
     expect(ids(items)).toEqual(['R1', 'R2', 'shared']);
   });
 });
@@ -87,8 +87,8 @@ describe('planMergeMembers', () => {
 });
 
 describe('reorderWithinGroups', () => {
-  it('reorders only within groups and keeps the head', () => {
-    const { items, groupStarts } = orderClusterWithGroups(all, vecs, ['A', 'B']);
+  it('reorders only within groups and keeps the head', async () => {
+    const { items, groupStarts } = await orderClusterWithGroups(all, vecs, ['A', 'B']);
     const desired = [...ids(items)].reverse();
     const out = reorderWithinGroups(items, groupStarts, desired, ['A', 'B']);
     expect(out[0].id).toBe('A');

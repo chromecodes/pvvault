@@ -161,32 +161,70 @@ export async function buildStories(
     if (i % 512 === 0) await yieldToUI();
   }
 
-  // 2. Union-find within buckets (threshold pairs).
-  for (let p = 0; p < P; p++) {
-    const list = bucketLists[p];
+  // 2. Union-find within buckets — time-sliced: a visually-tight test set can
+  // funnel ALL items into one bucket, so yields must happen inside the pair
+  // loop (not just between buckets) or the UI thread freezes for minutes.
+  const BUCKET_MAX = 256;
+  const allBuckets: number[][] = [];
+  const allPivots: number[] = [...pivots];
+  const splitStack: { idxs: number[]; depth: number }[] = bucketLists.map((l) => ({
+    idxs: l,
+    depth: 0,
+  }));
+  while (splitStack.length > 0) {
+    const { idxs, depth } = splitStack.pop()!;
+    if (idxs.length <= BUCKET_MAX || depth >= 3) {
+      if (idxs.length > 0) allBuckets.push(idxs);
+      continue;
+    }
+    // Split an oversized bucket with local sub-pivots (sampled from itself).
+    const subCount = Math.ceil(idxs.length / BUCKET_MAX);
+    const subPivots: number[] = [];
+    for (let s = 0; s < subCount; s++) subPivots.push(idxs[Math.floor((s * idxs.length) / subCount)]);
+    const subLists: number[][] = Array.from({ length: subCount }, () => []);
+    for (const i of idxs) {
+      let best = 0;
+      let bestDot = -2;
+      for (let s = 0; s < subCount; s++) {
+        const d = dotIdx(i, subPivots[s]);
+        if (d > bestDot) {
+          bestDot = d;
+          best = s;
+        }
+      }
+      subLists[best].push(i);
+    }
+    for (let s = 0; s < subCount; s++) {
+      allPivots.push(subPivots[s]); // leaf pivots participate in bridging
+      splitStack.push({ idxs: subLists[s], depth: depth + 1 });
+    }
+    await yieldToUI();
+  }
+
+  let pairChecks = 0;
+  for (const list of allBuckets) {
     for (let a = 0; a < list.length; a++) {
       for (let b = a + 1; b < list.length; b++) {
         const i = list[a];
         const j = list[b];
         if (uf.find(i) === uf.find(j)) continue;
         if (dotIdx(i, j) >= threshold) uf.union(i, j);
+        if (++pairChecks % 8192 === 0) await yieldToUI();
       }
     }
-    if (p % 8 === 0) await yieldToUI();
+    await yieldToUI();
   }
 
   // 3. Bridge buckets: similar pivots merge their buckets, and every item is
   // compared against foreign pivots so clusters reach across bucket borders.
-  for (let p = 0; p < P; p++) {
-    for (let q = p + 1; q < P; q++) {
-      if (dotIdx(pivots[p], pivots[q]) >= threshold) uf.union(pivots[p], pivots[q]);
+  for (let p = 0; p < allPivots.length; p++) {
+    for (let q = p + 1; q < allPivots.length; q++) {
+      if (dotIdx(allPivots[p], allPivots[q]) >= threshold) uf.union(allPivots[p], allPivots[q]);
     }
   }
   for (let i = 0; i < n; i++) {
-    const own = bucketOf[i];
-    for (let p = 0; p < P; p++) {
-      if (p === own) continue;
-      const j = pivots[p];
+    for (const j of allPivots) {
+      if (i === j) continue;
       if (uf.find(i) === uf.find(j)) continue;
       if (dotIdx(i, j) >= threshold) uf.union(i, j);
     }
@@ -260,7 +298,13 @@ export async function buildStories(
     // Groups (and their reference heads) always come from the algorithm; a saved
     // manual order may only reorder frames *within* their group, so references
     // keep precedence over the frames they anchor.
-    const { items: ordered, groupStarts } = orderClusterWithGroups(members, vecs, pins, pinSimilarity);
+    const { items: ordered, groupStarts } = await orderClusterWithGroups(
+      members,
+      vecs,
+      pins,
+      pinSimilarity
+    );
+    await yieldToUI();
     // Similarity decides each frame's reference group (a frame similar to two
     // references is in the group of the one it matches most). The saved manual
     // order may only reshuffle frames *within* their group, so that grouping is

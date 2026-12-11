@@ -39,7 +39,7 @@ export async function mergeStories(
     a.pins ?? [],
     b.pins ?? []
   );
-  const { items, groupStarts } = orderClusterWithGroups(members, vecs, pins, pinSimilarity);
+  const { items, groupStarts } = await orderClusterWithGroups(members, vecs, pins, pinSimilarity);
   const key = storyKeyOf(members.map((m) => m.id));
 
   // Persist the merge BEFORE cleaning up the sources so the merged story exists

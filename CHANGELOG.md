@@ -3,6 +3,22 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.6] - 2026-12-11
+
+### Fixed
+- **Stories page froze a few seconds after opening with large libraries** —
+  three synchronous O(n²) paths now scale:
+  - story ordering switches to an O(n log n) anchor-similarity sort for
+    clusters above 600 frames (the greedy narrative chain remains for smaller
+    clusters, where its walk quality is worth the cost);
+  - the clustering's within-bucket pair scan is time-sliced (yields every
+    8192 pairs), so a visually-tight set that funnels into one bucket can no
+    longer block the UI thread;
+  - oversized buckets are split recursively with local sub-pivots, keeping
+    total pair work near-linear for skewed libraries.
+- The greedy chain itself now yields mid-scan, and story rebuilds/merges await
+  the async ordering throughout.
+
 ## [1.0.5] - 2026-12-11
 
 ### Fixed

@@ -66,11 +66,28 @@ function subMap(remaining: Set<string>, byId: Map<string, VaultItem>): Map<strin
  * nearest unplaced frame is too dissimilar, the chain re-seeds from the most
  * central remaining frame so the sequence stays visually coherent.
  */
-export function chainOrder(
+/**
+ * Event-loop turn that does not depend on JS timers — setTimeout callbacks
+ * hang while the Android activity is paused (RN 0.86 stall bug). setImmediate
+ * is driven by the native module loop and survives backgrounding.
+ */
+function yieldToUI(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') setImmediate(resolve);
+    else setTimeout(resolve, 0);
+  });
+}
+
+/**
+ * Greedy nearest-neighbor chain over a cluster, yielding periodically so very
+ * large clusters (thousands of visually-similar frames) cannot freeze the UI
+ * thread — the chain is O(n²) dot products.
+ */
+export async function chainOrder(
   pool: VaultItem[],
   startId: string | null,
   vecs: Map<string, Float32Array>
-): VaultItem[] {
+): Promise<VaultItem[]> {
   const byId = new Map(pool.map((m) => [m.id, m]));
   const remaining = new Set(pool.map((m) => m.id));
   const result: VaultItem[] = [];
@@ -85,6 +102,7 @@ export function chainOrder(
     }
   }
 
+  let scanned = 0;
   while (remaining.size > 0) {
     let bestId = '';
     let bestSim = -Infinity;
@@ -97,6 +115,8 @@ export function chainOrder(
           bestSim = s;
           bestId = id;
         }
+        // Yield mid-scan: this loop is O(n²) over the whole chain.
+        if (++scanned % 1024 === 0) await yieldToUI();
       }
     }
     if (!bestId || bestSim < MIN_CHAIN_LINK) {
@@ -109,6 +129,33 @@ export function chainOrder(
   }
   return result;
 }
+
+/**
+ * O(n log n) ordering for very large clusters: rank every frame by similarity
+ * to the seed (most central frame, or the given reference) and sort. Less
+ * "narrative walk" than the greedy chain, but it never blocks the UI thread.
+ */
+function anchorOrder(
+  pool: VaultItem[],
+  startId: string | null,
+  vecs: Map<string, Float32Array>
+): VaultItem[] {
+  if (pool.length <= 1) return [...pool];
+  const byId = new Map(pool.map((m) => [m.id, m]));
+  const ids = new Set(pool.map((m) => m.id));
+  const seedId = startId && byId.has(startId) ? startId : mostCentral(subMap(ids, byId), vecs) || pool[0].id;
+  const sv = vecs.get(seedId);
+  if (!sv) return [...pool];
+  const scored = pool.map((m, i) => {
+    const v = vecs.get(m.id);
+    return { m, s: v ? dot(sv, v) : -Infinity, i };
+  });
+  scored.sort((a, b) => b.s - a.s || a.i - b.i);
+  return scored.map((x) => x.m);
+}
+
+/** The greedy chain is O(n²) — past this size, anchor-sort instead. */
+const CHAIN_MAX = 600;
 
 export interface OrderedStory {
   /** complete sequence: reference groups first, then the remaining frames */
@@ -126,17 +173,22 @@ export interface OrderedStory {
  * closest one). Frames near no reference form the trailing group, ordered by
  * the story's own similarity chain.
  */
-export function orderClusterWithGroups(
+export async function orderClusterWithGroups(
   members: VaultItem[],
   vecs: Map<string, Float32Array>,
   pins: string[],
   pinSimilarity: number = PIN_SIMILARITY
-): OrderedStory {
+): Promise<OrderedStory> {
   const byId = new Map(members.map((m) => [m.id, m]));
   const validPins = pins.filter((p) => byId.has(p));
 
   // The pure story-similarity sequence — also the source order for the tail.
-  const base = chainOrder(members, null, vecs);
+  // Large clusters use the O(n log n) anchor sort (the O(n²) chain would
+  // block the JS thread for seconds on thousands of frames).
+  const base =
+    members.length > CHAIN_MAX
+      ? anchorOrder(members, null, vecs)
+      : await chainOrder(members, null, vecs);
 
   if (validPins.length === 0) {
     return { items: base, groupStarts: base.length > 0 ? [0] : [] };
@@ -170,11 +222,17 @@ export function orderClusterWithGroups(
 
   const items: VaultItem[] = [];
   const groupStarts: number[] = [];
-  validPins.forEach((pinId, i) => {
+  for (let i = 0; i < validPins.length; i++) {
+    const pinId = validPins[i];
     groupStarts.push(items.length);
     items.push(segments[i][0]);
-    items.push(...chainOrder(segments[i].slice(1), pinId, vecs));
-  });
+    const rest = segments[i].slice(1);
+    items.push(
+      ...(rest.length > CHAIN_MAX
+        ? anchorOrder(rest, pinId, vecs)
+        : await chainOrder(rest, pinId, vecs))
+    );
+  }
 
   const tail = base.filter((m) => !claimed.has(m.id));
   if (tail.length > 0) {
@@ -186,13 +244,13 @@ export function orderClusterWithGroups(
 }
 
 /** Items only; see {@link orderClusterWithGroups} for group boundaries. */
-export function orderCluster(
+export async function orderCluster(
   members: VaultItem[],
   vecs: Map<string, Float32Array>,
   pins: string[],
   pinSimilarity: number = PIN_SIMILARITY
-): VaultItem[] {
-  return orderClusterWithGroups(members, vecs, pins, pinSimilarity).items;
+): Promise<VaultItem[]> {
+  return (await orderClusterWithGroups(members, vecs, pins, pinSimilarity)).items;
 }
 
 /**

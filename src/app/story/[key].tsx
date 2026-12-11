@@ -249,7 +249,7 @@ export default function StoryScreen() {
           await setStoryPins(story.key, nextPins);
           const vecs = await loadEmbeddingVectors();
           const members = story.members ?? story.items;
-          const { items, groupStarts } = orderClusterWithGroups(
+          const { items, groupStarts } = await orderClusterWithGroups(
             members,
             vecs,
             nextPins,
