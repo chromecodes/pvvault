@@ -3,6 +3,15 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.3] - 2026-12-10
+
+### Added
+- **Stories indexing visibility** — the Stories empty state shows
+  "Indexing images… N/M" while the TFLite pass runs (with guidance to keep the
+  app open), and the launch warm-up now runs through the visible sweep so the
+  banner shows progress. Documents that stories cluster the 1000 most recent
+  images.
+
 ## [1.0.2] - 2026-12-10
 
 ### Added
