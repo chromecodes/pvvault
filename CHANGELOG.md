@@ -3,6 +3,17 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.4] - 2026-12-11
+
+### Fixed
+- **Embeddings (and therefore Stories, Similarity, duplicate-vision) failed in
+  every release build** — fast-tflite rejected the bare resource name that
+  Metro's asset resolver returns in release (`java.net.MalformedURLException:
+  no protocol`), so every image's embedding silently failed. The bundled
+  MobileNetV2 model is now materialized to a real `file://` path via
+  expo-asset and passed to fast-tflite explicitly. Requires the app to index
+  its library once after updating (Settings → Indexed N/total).
+
 ## [1.0.3] - 2026-12-10
 
 ### Added

@@ -1,5 +1,6 @@
 import { Buffer } from 'buffer';
 import jpeg from 'jpeg-js';
+import { Asset } from 'expo-asset';
 import { ImageManipulator } from 'expo-image-manipulator';
 import { loadTensorflowModel, type TensorflowModel } from 'react-native-fast-tflite';
 import { mediaFileFor } from './vault';
@@ -32,12 +33,33 @@ const IMAGENET_STD = [0.229, 0.224, 0.225];
 
 let modelPromise: Promise<TensorflowModel> | null = null;
 
+/**
+ * Resolves the bundled .tflite to a real file:// path. fast-tflite's native
+ * AssetLoader rejects the bare resource name that Image.resolveAssetSource
+ * returns in RELEASE builds (java.net.MalformedURLException: no protocol),
+ * so we materialize the asset via expo-asset and pass an explicit { url }.
+ */
+async function resolveModelSource(): Promise<{ url: string }> {
+  const asset = Asset.fromModule(MODEL_ASSET);
+  if (!asset.downloaded || !asset.localUri) {
+    await asset.downloadAsync();
+  }
+  const url = asset.localUri ?? asset.uri;
+  if (!url.startsWith('file://')) {
+    // Belt and braces: never hand the native loader a protocol-less string.
+    throw new Error(`Model asset URI is not a file:// path: ${url}`);
+  }
+  return { url };
+}
+
 function getModel(): Promise<TensorflowModel> {
   if (!modelPromise) {
-    modelPromise = loadTensorflowModel(MODEL_ASSET, []).catch((e) => {
-      modelPromise = null;
-      throw e;
-    });
+    modelPromise = resolveModelSource()
+      .then((source) => loadTensorflowModel(source, []))
+      .catch((e) => {
+        modelPromise = null;
+        throw e;
+      });
   }
   return modelPromise;
 }
