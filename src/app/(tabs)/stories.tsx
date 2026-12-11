@@ -22,6 +22,7 @@ export default function StoriesScreen() {
   const storyPinSimilarity = useVaultStore((s) => s.storyPinSimilarity);
   const stories = useStoriesStore((s) => s.stories);
   const building = useStoriesStore((s) => s.building);
+  const buildProgress = useStoriesStore((s) => s.buildProgress);
   const rebuild = useStoriesStore((s) => s.rebuild);
   const [exportStory, setExportStory] = useState<Story | null>(null);
   const [coverage, setCoverage] = useState<{ embedded: number; total: number } | null>(null);
@@ -86,7 +87,9 @@ export default function StoriesScreen() {
         title="Stories"
         subtitle={
           building
-            ? 'Grouping by similarity…'
+            ? `Grouping by similarity…${
+                buildProgress ? ` ${Math.round(buildProgress.pct * 100)}%` : ''
+              }`
             : `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · grouped by similarity`
         }
         actions={
@@ -110,7 +113,23 @@ export default function StoriesScreen() {
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
           building ? (
-            <StoriesSkeleton />
+            <View>
+              <StoriesSkeleton />
+              {buildProgress ? (
+                <View style={styles.buildCard}>
+                  <View style={styles.buildRow}>
+                    <Text style={styles.buildLabel}>
+                      {buildProgress.label}… {Math.round(buildProgress.pct * 100)}%
+                    </Text>
+                  </View>
+                  <View style={styles.buildTrack}>
+                    <View
+                      style={[styles.buildFill, { width: `${Math.max(3, Math.round(buildProgress.pct * 100))}%` }]}
+                    />
+                  </View>
+                </View>
+              ) : null}
+            </View>
           ) : coverage && coverage.embedded < coverage.total ? (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}>
@@ -118,6 +137,9 @@ export default function StoriesScreen() {
               </View>
               <Text style={styles.emptyTitle}>
                 Indexing images… {coverage.embedded}/{coverage.total}
+                {coverage.total > 0
+                  ? ` (${Math.round((coverage.embedded / coverage.total) * 100)}%)`
+                  : ''}
               </Text>
               <Text style={styles.emptyText}>
                 Stories are built from visual similarity, which needs each image indexed first.
@@ -257,4 +279,21 @@ const styles = createThemedStyles({
   },
   emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '700' },
   emptyText: { color: colors.textMuted, fontSize: 13, textAlign: 'center', lineHeight: 19 },
+  buildCard: {
+    marginTop: spacing.xl,
+    marginHorizontal: spacing.lg,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    gap: 8,
+  },
+  buildRow: { flexDirection: 'row', justifyContent: 'center' },
+  buildLabel: { color: colors.text, fontSize: 13, fontWeight: '600' },
+  buildTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.accentDim,
+    overflow: 'hidden',
+  },
+  buildFill: { height: 6, borderRadius: 3, backgroundColor: colors.accent },
 });

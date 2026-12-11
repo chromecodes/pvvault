@@ -92,10 +92,32 @@ const ITEM_COLS =
 /** Cluster all embedded images into stories.
  *  threshold: cosine sim cut-off for grouping.
  *  pinSimilarity: cosine sim cut-off for keeping frames around pinned references. */
+export interface BuildProgress {
+  /** 0..1 over the whole build */
+  pct: number;
+  label: string;
+}
+
+const ORDER_START = 0.55;
+const ORDER_SPAN = 0.45;
+
 export async function buildStories(
   threshold: number,
-  pinSimilarity: number = PIN_SIMILARITY
+  pinSimilarity: number = PIN_SIMILARITY,
+  onProgress?: (p: BuildProgress) => void
 ): Promise<Story[]> {
+  // Throttled reporter: ≥0.5% movement or a label change triggers a callback.
+  let lastPct = -1;
+  let lastLabel = '';
+  const report = (pct: number, label: string) => {
+    if (!onProgress) return;
+    const p = Math.min(1, Math.max(0, pct));
+    if (Math.abs(p - lastPct) >= 0.004 || label !== lastLabel) {
+      lastPct = p;
+      lastLabel = label;
+      onProgress({ pct: p, label });
+    }
+  };
   const db = await getDb();
   const items = await db.getAllAsync<VaultItem>(
     `SELECT ${ITEM_COLS} FROM items WHERE type = 'image' AND embedding IS NOT NULL
@@ -143,7 +165,7 @@ export async function buildStories(
   const pivots: number[] = [];
   for (let p = 0; p < P; p++) pivots.push(Math.floor((p * n) / P));
 
-  // 1. Assign every item to its most-similar pivot bucket.
+  // 1. Assign every item to its most-similar pivot bucket. (0 → 25%)
   const bucketOf = new Int32Array(n);
   const bucketLists: number[][] = Array.from({ length: P }, () => []);
   for (let i = 0; i < n; i++) {
@@ -158,8 +180,12 @@ export async function buildStories(
     }
     bucketOf[i] = best;
     bucketLists[best].push(i);
-    if (i % 512 === 0) await yieldToUI();
+    if (i % 512 === 0) {
+      report((i / n) * 0.25, 'Grouping images');
+      await yieldToUI();
+    }
   }
+  report(0.25, 'Grouping images');
 
   // 2. Union-find within buckets — time-sliced: a visually-tight test set can
   // funnel ALL items into one bucket, so yields must happen inside the pair
@@ -171,6 +197,7 @@ export async function buildStories(
     idxs: l,
     depth: 0,
   }));
+  report(0.28, 'Grouping images');
   while (splitStack.length > 0) {
     const { idxs, depth } = splitStack.pop()!;
     if (idxs.length <= BUCKET_MAX || depth >= 3) {
@@ -201,22 +228,33 @@ export async function buildStories(
     await yieldToUI();
   }
 
+  // 2b. Within-bucket pairs. (30% → 45%)
+  const estPairs = Math.max(
+    1,
+    allBuckets.reduce((s, l) => s + (l.length * (l.length - 1)) / 2, 0)
+  );
   let pairChecks = 0;
   for (const list of allBuckets) {
     for (let a = 0; a < list.length; a++) {
       for (let b = a + 1; b < list.length; b++) {
+        pairChecks++;
         const i = list[a];
         const j = list[b];
         if (uf.find(i) === uf.find(j)) continue;
         if (dotIdx(i, j) >= threshold) uf.union(i, j);
-        if (++pairChecks % 8192 === 0) await yieldToUI();
+        if (pairChecks % 8192 === 0) {
+          report(0.3 + 0.15 * (pairChecks / estPairs), 'Grouping images');
+          await yieldToUI();
+        }
       }
     }
     await yieldToUI();
   }
+  report(0.45, 'Grouping images');
 
   // 3. Bridge buckets: similar pivots merge their buckets, and every item is
   // compared against foreign pivots so clusters reach across bucket borders.
+  // (45% → 55%)
   for (let p = 0; p < allPivots.length; p++) {
     for (let q = p + 1; q < allPivots.length; q++) {
       if (dotIdx(allPivots[p], allPivots[q]) >= threshold) uf.union(allPivots[p], allPivots[q]);
@@ -228,8 +266,12 @@ export async function buildStories(
       if (uf.find(i) === uf.find(j)) continue;
       if (dotIdx(i, j) >= threshold) uf.union(i, j);
     }
-    if (i % 512 === 0) await yieldToUI();
+    if (i % 512 === 0) {
+      report(0.45 + 0.1 * (i / n), 'Grouping images');
+      await yieldToUI();
+    }
   }
+  report(ORDER_START, 'Ordering stories');
 
   // Collect clusters with >= 2 members
   const clusters = new Map<number, VaultItem[]>();
@@ -276,8 +318,10 @@ export async function buildStories(
 
   const stories: Story[] = [];
   let index = 1;
-  for (const members of [...groups].sort((a, b) => b.length - a.length)) {
-    if (members.length < 2) continue;
+  const storyGroups = [...groups].sort((a, b) => b.length - a.length).filter((g) => g.length >= 2);
+  const orderTotal = storyGroups.reduce((s, g) => s + g.length, 0) || 1;
+  let orderDone = 0;
+  for (const members of storyGroups) {
     const memberIds = members.map((m) => m.id);
     const key = storyKeyOf(memberIds);
     const inMembers = (p: string) => members.some((m) => m.id === p);
@@ -313,6 +357,9 @@ export async function buildStories(
 
     stories.push({ key, title: `Story ${index}`, members, items, groupStarts, pins });
     index++;
+    orderDone += members.length;
+    report(ORDER_START + ORDER_SPAN * (orderDone / orderTotal), 'Ordering stories');
   }
+  report(1, 'Ordering stories');
   return stories;
 }

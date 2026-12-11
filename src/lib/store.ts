@@ -231,6 +231,8 @@ export async function loadPrefs(): Promise<void> {
 interface StoriesState {
   stories: Story[];
   building: boolean;
+  /** Live build progress (pct 0..1 + phase label) while `building` is true. */
+  buildProgress: { pct: number; label: string } | null;
   /** `${dataVersion}|${threshold}|${pinSimilarity}` of the last build */
   builtKey: string | null;
   rebuild: (
@@ -253,6 +255,7 @@ export const useStoriesStore = create<StoriesState>((set) => {
   return {
     stories: [],
     building: false,
+    buildProgress: null,
     builtKey: null,
     rebuild: async (threshold, pinSimilarity, dataVersion, force = false) => {
       const key = storyBuildKey(dataVersion, threshold, pinSimilarity);
@@ -261,20 +264,23 @@ export const useStoriesStore = create<StoriesState>((set) => {
       queued = { threshold, pinSimilarity, dataVersion };
       if (running) return;
       running = true;
-      set({ building: true });
+      set({ building: true, buildProgress: { pct: 0, label: 'Grouping images' } });
       try {
         while (queued) {
           const args = queued;
           queued = null;
-          const stories = await buildStories(args.threshold, args.pinSimilarity);
+          const stories = await buildStories(args.threshold, args.pinSimilarity, (p) =>
+            set({ buildProgress: p })
+          );
           set({
             stories,
             builtKey: storyBuildKey(args.dataVersion, args.threshold, args.pinSimilarity),
+            buildProgress: null,
           });
         }
       } finally {
         running = false;
-        set({ building: false });
+        set({ building: false, buildProgress: null });
       }
     },
   };

@@ -3,6 +3,15 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.7] - 2026-12-11
+
+### Added
+- **Percentage progress for story building** — the Stories page now shows a
+  live "Grouping images / Ordering stories … N%" with a progress bar (driven
+  by real work-unit accounting in the clustering pipeline), and the header
+  subtitle carries the percent. The indexing empty state shows a percentage
+  too. Long builds no longer look frozen.
+
 ## [1.0.6] - 2026-12-11
 
 ### Fixed
