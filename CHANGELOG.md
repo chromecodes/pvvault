@@ -3,6 +3,16 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.8] - 2026-12-12
+
+### Fixed
+- **Build progress stuck at 0%** — the first two steps (loading the library
+  rows with their 40MB+ of embedding blobs from SQLCipher, then copying them
+  into the vector store) ran before any progress callback. Now a single
+  combined query halves the I/O, vector preparation is chunked with yields,
+  and both phases report ("Loading library…", "Preparing vectors… N%")
+  before grouping begins.
+
 ## [1.0.7] - 2026-12-11
 
 ### Added

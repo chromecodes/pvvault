@@ -2,7 +2,6 @@ import QuickCrypto from 'react-native-quick-crypto';
 import { Buffer } from 'buffer';
 import {
   getDb,
-  getImageEmbeddings,
   getStoryPins,
   getSavedStoryOrder,
   getSavedStoryOrderByOverlap,
@@ -119,37 +118,48 @@ export async function buildStories(
     }
   };
   const db = await getDb();
-  const items = await db.getAllAsync<VaultItem>(
-    `SELECT ${ITEM_COLS} FROM items WHERE type = 'image' AND embedding IS NOT NULL
+  // Single query: metadata + embedding BLOBs together (a second full scan of
+  // the 40MB+ of blobs doubled the silent load time).
+  report(0.01, 'Loading library…');
+  const loaded = await db.getAllAsync<VaultItem & { embedding: Uint8Array }>(
+    `SELECT ${ITEM_COLS}, embedding FROM items WHERE type = 'image' AND embedding IS NOT NULL
      ORDER BY date_added DESC`
   );
-  if (items.length < 2) return [];
+  if (loaded.length < 2) return [];
 
-  const n = Math.min(items.length, HARD_INPUT_CAP);
-  const used = items.slice(0, n);
-  const rows = await getImageEmbeddings();
-  const rowById = new Map(rows.map((r) => [r.id, r]));
-  const dim = rows[0]?.embedding ? rows[0].embedding.byteLength / 4 : 0;
+  const n = Math.min(loaded.length, HARD_INPUT_CAP);
+  const used = loaded.slice(0, n);
+  const rowById = new Map(loaded.map((r) => [r.id, r]));
+  const dim = rowById.get(used[0].id)?.embedding
+    ? rowById.get(used[0].id)!.embedding.byteLength / 4
+    : 0;
   if (dim === 0) return [];
 
   // One contiguous f32 store for all vectors; `vecs` holds zero-copy views
-  // into it (used by the per-cluster ordering step below).
+  // into it (used by the per-cluster ordering step below). Chunked + yielding:
+  // ~40MB of buffer copies would otherwise block the thread here.
   const flat = new Float32Array(n * dim);
   const vecs = new Map<string, Float32Array>();
   for (let i = 0; i < n; i++) {
     const row = rowById.get(used[i].id);
-    if (!row?.embedding) continue;
-    flat.set(
-      new Float32Array(
-        row.embedding.buffer.slice(
-          row.embedding.byteOffset,
-          row.embedding.byteOffset + row.embedding.byteLength
-        )
-      ),
-      i * dim
-    );
-    vecs.set(used[i].id, new Float32Array(flat.buffer, i * dim * 4, dim));
+    if (row?.embedding) {
+      flat.set(
+        new Float32Array(
+          row.embedding.buffer.slice(
+            row.embedding.byteOffset,
+            row.embedding.byteOffset + row.embedding.byteLength
+          )
+        ),
+        i * dim
+      );
+      vecs.set(row.id, new Float32Array(flat.buffer, i * dim * 4, dim));
+    }
+    if (i % 256 === 0) {
+      report(0.05 + 0.2 * (i / n), 'Preparing vectors');
+      await yieldToUI();
+    }
   }
+  report(0.25, 'Preparing vectors');
 
   // ---- scalable union-find over ALL n items ----
   const uf = new UnionFind(n);
