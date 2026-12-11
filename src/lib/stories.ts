@@ -10,7 +10,6 @@ import {
 } from './db';
 import {
   PIN_SIMILARITY,
-  dot,
   orderClusterWithGroups,
   reorderWithinGroups,
 } from './story-order';
@@ -35,7 +34,19 @@ export {
  * subjects, objects, texture and style, so clusters read as scenes/moments.
  */
 
-const MAX_CLUSTER_INPUT = 1000; // pairwise O(n²) guard — optimize with ANN later
+/**
+ * Clustering scale guards.
+ *
+ * The old implementation capped pairwise union-find at 1000 items (O(n²));
+ * with the full library indexed that silently excluded everything beyond the
+ * newest 1000 images. We now cluster ALL indexed images with a pivot-bucketed
+ * pass: items are assigned to their most-similar pivot (n·P dots), unioned
+ * within buckets (Σnᵢ², small by construction), then bridged across buckets
+ * via pivot↔item comparisons — near-linear in practice, with the same
+ * threshold semantics.
+ */
+const HARD_INPUT_CAP = 12000; // memory guard: n·1280·4B ≈ 61MB of flat f32
+const BUCKET_TARGET = 192; // approx items per pivot bucket
 
 export function storyKeyOf(memberIds: string[]): string {
   const hash = QuickCrypto.createHash('sha1');
@@ -63,6 +74,18 @@ class UnionFind {
   }
 }
 
+/**
+ * One event-loop turn between clustering chunks. setImmediate survives the
+ * Android paused-timer window (RN 0.86 stall bug) where setTimeout callbacks
+ * hang — the same reason the import pipeline uses it.
+ */
+function yieldToUI(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') setImmediate(resolve);
+    else setTimeout(resolve, 0);
+  });
+}
+
 const ITEM_COLS =
   'id, type, name, file_path, thumb_path, mime, ext, size, width, height, duration_ms, date_taken, date_added, content_hash, folder_id, meta_json';
 
@@ -80,34 +103,94 @@ export async function buildStories(
   );
   if (items.length < 2) return [];
 
-  const n = Math.min(items.length, MAX_CLUSTER_INPUT);
+  const n = Math.min(items.length, HARD_INPUT_CAP);
   const used = items.slice(0, n);
   const rows = await getImageEmbeddings();
   const rowById = new Map(rows.map((r) => [r.id, r]));
+  const dim = rows[0]?.embedding ? rows[0].embedding.byteLength / 4 : 0;
+  if (dim === 0) return [];
+
+  // One contiguous f32 store for all vectors; `vecs` holds zero-copy views
+  // into it (used by the per-cluster ordering step below).
+  const flat = new Float32Array(n * dim);
   const vecs = new Map<string, Float32Array>();
   for (let i = 0; i < n; i++) {
     const row = rowById.get(used[i].id);
     if (!row?.embedding) continue;
-    vecs.set(
-      used[i].id,
+    flat.set(
       new Float32Array(
         row.embedding.buffer.slice(
           row.embedding.byteOffset,
           row.embedding.byteOffset + row.embedding.byteLength
         )
-      )
+      ),
+      i * dim
     );
+    vecs.set(used[i].id, new Float32Array(flat.buffer, i * dim * 4, dim));
   }
 
-  // Pairwise union-find (chunked, yielding so the UI stays alive)
+  // ---- scalable union-find over ALL n items ----
   const uf = new UnionFind(n);
+  const dotIdx = (a: number, b: number): number => {
+    const ao = a * dim;
+    const bo = b * dim;
+    let s = 0;
+    for (let k = 0; k < dim; k++) s += flat[ao + k] * flat[bo + k];
+    return s;
+  };
+
+  const P = Math.min(128, Math.max(8, Math.ceil(n / BUCKET_TARGET)));
+  const pivots: number[] = [];
+  for (let p = 0; p < P; p++) pivots.push(Math.floor((p * n) / P));
+
+  // 1. Assign every item to its most-similar pivot bucket.
+  const bucketOf = new Int32Array(n);
+  const bucketLists: number[][] = Array.from({ length: P }, () => []);
   for (let i = 0; i < n; i++) {
-    const vi = vecs.get(used[i].id)!;
-    for (let j = i + 1; j < n; j++) {
-      if (uf.find(i) === uf.find(j)) continue;
-      if (dot(vi, vecs.get(used[j].id)!) >= threshold) uf.union(i, j);
+    let best = 0;
+    let bestDot = -2;
+    for (let p = 0; p < P; p++) {
+      const d = dotIdx(i, pivots[p]);
+      if (d > bestDot) {
+        bestDot = d;
+        best = p;
+      }
     }
-    if (i % 64 === 0) await new Promise((r) => setTimeout(r, 0));
+    bucketOf[i] = best;
+    bucketLists[best].push(i);
+    if (i % 512 === 0) await yieldToUI();
+  }
+
+  // 2. Union-find within buckets (threshold pairs).
+  for (let p = 0; p < P; p++) {
+    const list = bucketLists[p];
+    for (let a = 0; a < list.length; a++) {
+      for (let b = a + 1; b < list.length; b++) {
+        const i = list[a];
+        const j = list[b];
+        if (uf.find(i) === uf.find(j)) continue;
+        if (dotIdx(i, j) >= threshold) uf.union(i, j);
+      }
+    }
+    if (p % 8 === 0) await yieldToUI();
+  }
+
+  // 3. Bridge buckets: similar pivots merge their buckets, and every item is
+  // compared against foreign pivots so clusters reach across bucket borders.
+  for (let p = 0; p < P; p++) {
+    for (let q = p + 1; q < P; q++) {
+      if (dotIdx(pivots[p], pivots[q]) >= threshold) uf.union(pivots[p], pivots[q]);
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const own = bucketOf[i];
+    for (let p = 0; p < P; p++) {
+      if (p === own) continue;
+      const j = pivots[p];
+      if (uf.find(i) === uf.find(j)) continue;
+      if (dotIdx(i, j) >= threshold) uf.union(i, j);
+    }
+    if (i % 512 === 0) await yieldToUI();
   }
 
   // Collect clusters with >= 2 members

@@ -34,6 +34,19 @@ const IMAGENET_STD = [0.229, 0.224, 0.225];
 let modelPromise: Promise<TensorflowModel> | null = null;
 
 /**
+ * Event-loop turn that does NOT depend on JS timers — setTimeout callbacks
+ * hang while the Android activity is paused (RN 0.86 stall bug), which used
+ * to wedge the indexing loop mid-pass. setImmediate is driven by the native
+ * module loop and survives backgrounding.
+ */
+function yieldToUI(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') setImmediate(resolve);
+    else setTimeout(resolve, 0);
+  });
+}
+
+/**
  * Resolves the bundled .tflite to a real file:// path. fast-tflite's native
  * AssetLoader rejects the bare resource name that Image.resolveAssetSource
  * returns in RELEASE builds (java.net.MalformedURLException: no protocol),
@@ -223,8 +236,8 @@ export async function backfillEmbeddings(
       done++;
       if (done % 5 === 0 || done === total) {
         onProgress?.({ done, total });
-        // yield to UI
-        await new Promise((r) => setTimeout(r, 16));
+        // yield to UI — setImmediate, NOT setTimeout (timer-stall immune)
+        await yieldToUI();
       }
     }
   } finally {

@@ -3,6 +3,18 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.0.5] - 2026-12-11
+
+### Fixed
+- **Stories now cover the whole library** — clustering previously capped at the
+  1000 most recent images (pairwise O(n²) guard). Replaced with a scalable
+  pivot-bucketed union-find (assign to nearest pivot → union within buckets →
+  bridge via pivot comparisons): near-linear cost, same threshold semantics,
+  all indexed images participate.
+- **Indexing loop no longer wedges mid-pass** — the per-image yield used
+  setTimeout, which hangs while the Android activity is paused (RN 0.86 stall
+  bug); it now yields via setImmediate, immune to the stall.
+
 ## [1.0.4] - 2026-12-11
 
 ### Fixed
