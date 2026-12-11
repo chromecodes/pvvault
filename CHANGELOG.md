@@ -6,6 +6,10 @@ versioning is [SemVer](https://semver.org/).
 ## [1.0.8] - 2026-12-12
 
 ### Fixed
+- **Build "stuck at 55%"** — the final Ordering phase seeded each cluster with a
+  most-central pick that was O(n²) over all-pairs similarity (~41B operations
+  for 8000 images, fully synchronous). Replaced with a centroid-based seed
+  (O(n·d), sampling no pairs); the anchor sort itself was already near-linear.
 - **Build progress stuck at 0%** — the first two steps (loading the library
   rows with their 40MB+ of embedding blobs from SQLCipher, then copying them
   into the vector store) ran before any progress callback. Now a single

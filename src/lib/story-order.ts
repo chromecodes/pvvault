@@ -30,24 +30,53 @@ export function dot(a: Float32Array, b: Float32Array): number {
   return s;
 }
 
-/** Most "central" member: highest average similarity to the rest of the pool. */
+/**
+ * Central member via the centroid: the member closest to the mean vector is
+ * the best single-query approximation of most-similar-to-everything-else, at
+ * O(n·d) instead of mostCentral's O(n²) all-pairs scan. For 8000 members that
+ * is ~10M vs ~41B dot-products — the difference between instant and a frozen
+ * UI during the story build's ordering phase.
+ */
 function mostCentral(pool: Map<string, VaultItem>, vecs: Map<string, Float32Array>): string {
-  let bestId = '';
-  let bestScore = -Infinity;
   const ids = [...pool.keys()];
-  for (const a of ids) {
-    const va = vecs.get(a);
-    if (!va) continue;
-    let sum = 0;
-    for (const b of ids) {
-      if (b === a) continue;
-      const vb = vecs.get(b);
-      if (vb) sum += dot(va, vb);
+  if (ids.length === 0) return '';
+  let dim = 0;
+  for (const id of ids) {
+    const v = vecs.get(id);
+    if (v) {
+      dim = v.length;
+      break;
     }
-    const score = sum / Math.max(1, ids.length - 1);
-    if (score > bestScore) {
-      bestScore = score;
-      bestId = a;
+  }
+  if (dim === 0) return ids[0];
+
+  const centroid = new Float32Array(dim);
+  let count = 0;
+  for (const id of ids) {
+    const v = vecs.get(id);
+    if (!v) continue;
+    for (let k = 0; k < dim; k++) centroid[k] += v[k];
+    count++;
+  }
+  if (count === 0) return ids[0];
+  let norm = 0;
+  for (let k = 0; k < dim; k++) {
+    centroid[k] /= count;
+    norm += centroid[k] * centroid[k];
+  }
+  norm = Math.sqrt(norm) || 1;
+  for (let k = 0; k < dim; k++) centroid[k] /= norm;
+
+  let bestId = ids[0];
+  let bestSim = -Infinity;
+  for (const id of ids) {
+    const v = vecs.get(id);
+    if (!v) continue;
+    let s = 0;
+    for (let k = 0; k < dim; k++) s += centroid[k] * v[k];
+    if (s > bestSim) {
+      bestSim = s;
+      bestId = id;
     }
   }
   return bestId;
