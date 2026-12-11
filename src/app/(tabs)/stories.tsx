@@ -10,6 +10,7 @@ import { MotionItem, MotionPressable } from '@/components/motion';
 import { ExportSheet } from '@/components/ExportSheet';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { diag } from '@/lib/diag-log';
+import { embeddingCoverage } from '@/lib/embeddings';
 import { colors, radius, shadow, spacing, createThemedStyles} from '@/lib/theme';
 import type { Story } from '@/lib/types';
 
@@ -23,6 +24,7 @@ export default function StoriesScreen() {
   const building = useStoriesStore((s) => s.building);
   const rebuild = useStoriesStore((s) => s.rebuild);
   const [exportStory, setExportStory] = useState<Story | null>(null);
+  const [coverage, setCoverage] = useState<{ embedded: number; total: number } | null>(null);
 
   // Rebuild ONLY when the Stories page is opened (focused) — not on slider
   // movement or while it's mounted in the background. The store skips the work
@@ -36,6 +38,17 @@ export default function StoriesScreen() {
     pinRef.current = storyPinSimilarity;
     versionRef.current = dataVersion;
   }, [storyThreshold, storyPinSimilarity, dataVersion]);
+
+  // Indexing visibility: stories are built from embeddings, so while the
+  // TFLite pass is still running (thousands of images take many minutes), the
+  // empty state explains that instead of claiming there are no stories.
+  useFocusEffect(
+    useCallback(() => {
+      void embeddingCoverage()
+        .then(setCoverage)
+        .catch(() => {});
+    }, [])
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -98,6 +111,19 @@ export default function StoriesScreen() {
         ListEmptyComponent={
           building ? (
             <StoriesSkeleton />
+          ) : coverage && coverage.embedded < coverage.total ? (
+            <View style={styles.empty}>
+              <View style={styles.emptyIcon}>
+                <Ionicons name="sparkles-outline" size={40} color={colors.accent} />
+              </View>
+              <Text style={styles.emptyTitle}>
+                Indexing images… {coverage.embedded}/{coverage.total}
+              </Text>
+              <Text style={styles.emptyText}>
+                Stories are built from visual similarity, which needs each image indexed first.
+                Keep the app open to let indexing finish — it pauses in the background.
+              </Text>
+            </View>
           ) : (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}>
@@ -106,7 +132,8 @@ export default function StoriesScreen() {
               <Text style={styles.emptyTitle}>No stories yet</Text>
               <Text style={styles.emptyText}>
                 Import more images — visually related shots (same place, subject, or style) are
-                grouped into stories automatically. Adjust grouping in Settings → Stories.
+                grouped into stories automatically. Stories cluster the 1000 most recent images.
+                Adjust grouping in Settings → Stories.
               </Text>
             </View>
           )

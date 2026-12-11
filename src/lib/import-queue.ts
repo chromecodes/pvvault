@@ -431,12 +431,17 @@ async function processJob(row: QueueRow): Promise<void> {
 /**
  * Deferred second pass: embeddings for everything still missing one — the
  * images of all imported archives plus anything a previous crash left
- * un-embedded. Runs once after the queue fully drains, with a small retry
- * loop because a concurrently-running backfill (e.g. the launch warm-up)
- * makes backfillEmbeddings a no-op.
+ * un-embedded. Runs once after the queue fully drains (and at launch), with a
+ * small retry loop because a concurrently-running backfill makes
+ * backfillEmbeddings a no-op. The banner shows live progress during the
+ * sweep — with thousands of images this takes many minutes and pauses while
+ * the app is backgrounded (Android JS-timer stall), so visibility matters.
  */
-async function runEmbeddingSweep(): Promise<void> {
-  diag.info('queue', 'indexing sweep start (all archives imported)');
+let sweepRunning = false;
+export async function runEmbeddingSweep(): Promise<void> {
+  if (sweepRunning) return;
+  sweepRunning = true;
+  diag.info('queue', 'indexing sweep start');
   setLive({ jobId: '', jobName: 'All archives', done: 0, total: 0, currentFile: null, phase: 'embed' });
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -450,6 +455,8 @@ async function runEmbeddingSweep(): Promise<void> {
     diag.info('queue', 'indexing sweep end');
   } catch (e) {
     diag.error('queue', `indexing sweep failed: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    sweepRunning = false;
   }
   setLive(null);
   useVaultStore.getState().bump();

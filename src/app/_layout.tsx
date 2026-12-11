@@ -11,9 +11,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { ensureVaultDirs, migrateEncryptedFilesToPlain } from '@/lib/vault';
 import { getDb } from '@/lib/db';
 import { loadPrefs, useVaultStore } from '@/lib/store';
-import { backfillEmbeddings } from '@/lib/embeddings';
 import { checkForApkUpdate } from '@/lib/apk-updates';
-import { resumeQueue } from '@/lib/import-queue';
+import { resumeQueue, runEmbeddingSweep } from '@/lib/import-queue';
 import { diag, initDiagnostics, setDiagRoute } from '@/lib/diag-log';
 import { AppLock } from '@/components/AppLock';
 import { ImportQueueBanner } from '@/components/ImportQueueBanner';
@@ -71,11 +70,11 @@ export default function RootLayout() {
       SplashScreen.hideAsync();
     })();
 
-    // Warm up the similarity index in the background after launch.
+    // Resume the similarity index after launch — via the queue's visible
+    // sweep so the banner shows progress (thousands of images take many
+    // minutes and pause while backgrounded).
     const backfillTimer = setTimeout(() => {
-      void backfillEmbeddings().then(() => {
-        useVaultStore.getState().bump();
-      });
+      void runEmbeddingSweep();
     }, 2500);
 
     // Non-blocking launch-time APK update check (slide-up prompt if available).
