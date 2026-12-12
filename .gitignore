@@ -53,5 +53,6 @@ sample.zip
 
 # local module build outputs
 modules/story-encoder/android/build/
+modules/thermal-pacing/android/build/
 __pycache__/
 *.pyc
