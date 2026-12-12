@@ -3,6 +3,27 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.1.0] - 2026-12-12
+
+### Added
+- **In-vault search** — a magnifier in the Images/Videos galleries and folder
+  screens opens a dedicated search screen. Search-as-you-type (debounced,
+  cancels stale queries) over filename, extension, folder name, dates and
+  size, backed by an FTS5 trigram index (migration v13) with an automatic
+  LIKE fallback when FTS5 is unavailable; both paths return identical rows.
+  Query grammar: free text plus `type:`, `folder:`, `fav:`, `before:`/`after:`,
+  and `>10mb` / `<1gb` size bounds — unknown tokens degrade to free text, so
+  search never errors on input.
+- Filter chips for active tokens (each removable), recent searches (stored in
+  the encrypted DB, max 10, clearable), keyset-paginated results (120/page)
+  reusing the gallery grid and viewer.
+- Names/date/size indexes (`idx_items_name`, `idx_items_size`) from the
+  optimization backlog ride along in migration v13.
+
+### Changed
+- Gallery and folder headers gain a search action; PLAN.md renumbered —
+  1.1.0 = in-vault search (this release), 1.2.0 = upscaling, 1.3.0 = share.
+
 ## [1.0.8] - 2026-12-12
 
 ### Fixed
