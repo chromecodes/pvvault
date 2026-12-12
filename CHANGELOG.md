@@ -3,6 +3,30 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.2.0] - 2026-12-13
+
+### Added
+- **Image upscaling (Enhance)** — on-device 2× Real-ESRGAN (RRDBNet x2plus, fp16 TFLite,
+  ~34 MB bundled) in the image viewer: tap Enhance, watch per-tile progress, revert to the
+  original any time. 192×192 tiled inference with seam blending, EXIF-orientation aware,
+  CPU-only (XNNPACK), fail-closed — the stored original is never modified, outputs live in
+  the wiped-with-cache dir.
+- **Scheduled batch upscaling** — queue enhancement for many images from the viewer or
+  gallery selection mode (DB v14 `upscale_queue`, 200-job cap, resume-on-launch,
+  killed-app re-queue, dedupe). Run-window scheduler (Anytime / Night window) with a
+  preemption ladder: cancel > memory warning > backgrounding > imports/embeddings >
+  thermal > window. Progress is per-tile, cancellable, foreground-only.
+- **Thermal pacing** — new local native module reads thermal headroom + battery
+  temperature and stretches the inter-tile gap (0/250/1000 ms bands, park + 30 s recheck
+  below 0.3 headroom or > 42 °C battery) so long runs stay warm, never hot.
+- Optional auto-enqueue of small images (< ~1 MP) into the batch after their embedding
+  pass (Settings → Enhance, off by default).
+
+### Safety
+- Input pixel cap ~8 MP with pre-downscale to ≤ 1–2 MP; > 8 MP sources refuse Enhance.
+- Zero network: model ships in the APK, inference is fully on-device.
+- Enhance never overlaps imports or embedding sweeps; single-flight, foreground-only.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
