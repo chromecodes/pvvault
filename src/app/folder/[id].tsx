@@ -369,6 +369,11 @@ export default function FolderScreen() {
               <HeaderIconButton icon="create-outline" onPress={() => setCreating(true)} round />
               <HeaderIconButton icon="archive-outline" onPress={() => void onImportZip()} round />
               <HeaderIconButton
+                icon="search-outline"
+                onPress={() => router.push('/search')}
+                round
+              />
+              <HeaderIconButton
                 icon="add-circle-outline"
                 color={colors.accent}
                 onPress={() => void onImport()}

@@ -1,5 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { getMasterKey, randomId } from './crypto';
+import type { SearchQuery } from './search-grammar';
+import { buildSearchSql } from './search-query';
 import type {
   DuplicateGroup,
   DuplicateSummary,
@@ -18,7 +20,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 12;
+const DB_VERSION = 13;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -195,7 +197,98 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_items_favorite ON items(favorite) WHERE favorite = 1;
     `);
   }
+  if (current < 13) {
+    // In-vault search (Update 5): FTS5 index over tier-1 metadata + the
+    // optimization-backlog sort indexes. The index is derived data — a
+    // rebuildSearchIndex() can always reconstruct it from `items`.
+    await db.execAsync(`
+      CREATE INDEX IF NOT EXISTS idx_items_name ON items(name COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_items_size ON items(size);
+    `);
+    await installSearchIndex(db);
+  }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
+}
+
+// ---------- search index (FTS5 with LIKE fallback) ----------
+
+/**
+ * Creates the search FTS table + sync triggers when the SQLCipher build
+ * ships FTS5, records availability in settings, and backfills from items.
+ *
+ * The probe runs inside a rolled-back transaction (expo-sqlite exposes no
+ * JS-visible FTS5 flag). Fails closed: any error leaves `fts_available = 0`
+ * and search uses the LIKE path — identical rows, slower at scale.
+ */
+async function installSearchIndex(db: SQLite.SQLiteDatabase): Promise<void> {
+  let fts = false;
+  try {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(x)`);
+    });
+    fts = true;
+  } catch {
+    fts = false;
+  }
+
+  if (fts) {
+    await db.execAsync(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+        item_id UNINDEXED,
+        text,
+        tokenize = 'trigram'
+      );
+    `);
+    // Keep the index in step with items. Filenames are glued words; trigram
+    // indexing of name+ext+folder text makes substrings findable as-is.
+    await db.execAsync(`
+      CREATE TRIGGER IF NOT EXISTS search_fts_ai AFTER INSERT ON items BEGIN
+        INSERT INTO search_fts(item_id, text)
+        SELECT new.id, COALESCE(folder_text.folder, '') || ' ' || new.name || ' ' || new.ext
+        FROM (
+          SELECT (SELECT group_concat(name, ' ') FROM folders
+                  WHERE id = new.folder_id) AS folder
+        ) AS folder_text;
+      END;
+      CREATE TRIGGER IF NOT EXISTS search_fts_ad AFTER DELETE ON items BEGIN
+        DELETE FROM search_fts WHERE item_id = old.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS search_fts_au AFTER UPDATE OF name, ext, folder_id ON items BEGIN
+        DELETE FROM search_fts WHERE item_id = old.id;
+        INSERT INTO search_fts(item_id, text)
+        SELECT new.id, COALESCE(folder_text.folder, '') || ' ' || new.name || ' ' || new.ext
+        FROM (
+          SELECT (SELECT group_concat(name, ' ') FROM folders
+                  WHERE id = new.folder_id) AS folder
+        ) AS folder_text;
+      END;
+    `);
+  }
+
+  await setSetting('fts_available', fts ? '1' : '0');
+  await backfillSearchIndex(db, fts);
+}
+
+/** Rebuilds the FTS index from the items table (the drift recovery path). */
+export async function rebuildSearchIndex(): Promise<void> {
+  const db = await getDb();
+  const fts = (await getSetting('fts_available')) === '1';
+  await backfillSearchIndex(db, fts);
+}
+
+async function backfillSearchIndex(db: SQLite.SQLiteDatabase, fts: boolean): Promise<void> {
+  if (!fts) return;
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM search_fts');
+    // INSERT OR REPLACE keeps a future chunked backfill resumable by rowid.
+    await db.runAsync(`
+      INSERT OR REPLACE INTO search_fts(item_id, text)
+      SELECT i.id,
+             COALESCE((SELECT group_concat(name, ' ') FROM folders fo WHERE fo.id = i.folder_id), '')
+               || ' ' || i.name || ' ' || i.ext
+      FROM items i
+    `);
+  });
 }
 
 // ---------- diagnostics log ----------
@@ -268,6 +361,41 @@ export async function listItems(type: MediaType, field: SortField, dir: SortDir)
     `SELECT ${ITEM_COLUMNS} FROM items WHERE type = ? ORDER BY ${sortSql(field, dir)}`,
     [type]
   );
+}
+
+/**
+ * Runs a built search (from `buildSearchSql`) and returns the page plus the
+ * keyset cursor for the next page (null when this page was the last).
+ */
+export interface SearchPage {
+  items: VaultItem[];
+  nextCursor: { value: string | number; id: string } | null;
+}
+
+export async function searchItems(
+  q: SearchQuery,
+  ftsAvailable: boolean,
+  opts: Parameters<typeof buildSearchSql>[2] = {}
+): Promise<SearchPage> {
+  const built = buildSearchSql(q, ftsAvailable, opts);
+  if ((built as { empty?: boolean }).empty) return { items: [], nextCursor: null };
+  const db = await getDb();
+  const rows = await db.getAllAsync<VaultItem>(built.sql, built.params);
+  const last = rows.length > 0 ? rows[rows.length - 1] : null;
+  const fullPage = opts.limit !== undefined && rows.length >= opts.limit;
+  const sortField = opts.sortField ?? 'dateAdded';
+  const cursorValue =
+    sortField === 'dateTaken'
+      ? (last?.date_taken ?? last?.date_added ?? 0)
+      : sortField === 'name'
+        ? (last?.name ?? '')
+        : sortField === 'size'
+          ? (last?.size ?? 0)
+          : (last?.date_added ?? 0);
+  return {
+    items: rows,
+    nextCursor: last && fullPage ? { value: cursorValue, id: last.id } : null,
+  };
 }
 
 export async function listItemsInFolder(folderId: string, field: SortField, dir: SortDir): Promise<VaultItem[]> {

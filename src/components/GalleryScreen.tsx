@@ -705,6 +705,11 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
                 onPress={() => setFavOnly((v) => !v)}
                 round
               />
+              <HeaderIconButton
+                icon="search-outline"
+                onPress={() => router.push(`/search?type=${type}`)}
+                round
+              />
               <HeaderIconButton icon="options-outline" onPress={() => setSortMenuOpen(true)} round />
               <HeaderIconButton
                 icon={viewMode === 'grid' ? 'list-outline' : 'grid-outline'}
