@@ -16,6 +16,8 @@ import { diag } from '@/lib/diag-log';
 import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
 import { formatBytes, formatDate, formatDuration } from '@/lib/format';
 import type { VaultItem } from '@/lib/types';
+import { enqueueItems } from '@/lib/upscale-queue';
+import { useUpscale, type EnhanceEligibility } from '@/hooks/useUpscale';
 import { ZoomableImage } from './ZoomableImage';
 import { VideoPlayer } from './VideoPlayer';
 import { useSheetMotion } from './motion';
@@ -36,6 +38,16 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   useVaultStore((s) => s.appearanceVersion);
   const item = items[page];
   const isVideo = item?.type === 'video';
+
+  // Enhance (v1.2): single-flight, foreground-only; the hook cancels on
+  // unmount/background. The stored original is never modified — the
+  // upscaled file is a cache artifact swapped in for display only.
+  const upscale = useUpscale();
+  const enhanceEligibility: EnhanceEligibility | null =
+    !isVideo && item ? upscale.eligibilityFor(item) : null;
+  const enhanceAvailable = enhanceEligibility === 'ready' || enhanceEligibility === 'too-large';
+  const isEnhancing = !!item && upscale.isBusy(item.id);
+  const shownEnhancedUri = item ? upscale.enhancedUri(item.id) : null;
 
   // Favorite star: optimistic local mirror + DB write, so the heart flips
   // instantly and the grid picks it up on the next bump().
@@ -141,6 +153,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
                     item={it}
                     shouldLoad={Math.abs(idx - page) <= 1}
                     isActive={idx === page}
+                    displayUriOverride={upscale.enhancedUri(it.id)}
                     onTap={() => setChrome((c) => !c)}
                     onDismissDrag={onDismissDrag}
                     onDismissEnd={onDismissEnd}
@@ -150,6 +163,37 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
             );
           })}
         </PagerView>
+
+        {/* Enhance status overlay: live tile progress + revert chip */}
+        {item && !isVideo && (isEnhancing || shownEnhancedUri) && (
+          <View style={styles.enhanceChipRow} pointerEvents="box-none">
+            {isEnhancing ? (
+              <View style={styles.enhanceChip} pointerEvents="none">
+                <Ionicons name="sparkles" size={13} color={colors.accent} />
+                <Text style={styles.enhanceChipText}>
+                  Enhancing · tile {upscale.progress?.tile ?? 0}/{upscale.progress?.tiles ?? '…'}
+                </Text>
+              </View>
+            ) : shownEnhancedUri ? (
+              <Pressable
+                style={[styles.enhanceChip, styles.enhanceChipAction]}
+                onPress={() => upscale.revert(item.id)}
+              >
+                <Ionicons name="sparkles" size={13} color={colors.ok} />
+                <Text style={[styles.enhanceChipText, { color: colors.ok }]}>
+                  Enhanced 2× · tap to revert
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+
+        {/* Quiet failure notice (fail closed — the original stays visible) */}
+        {upscale.notice && (
+          <View style={styles.enhanceNoticeWrap} pointerEvents="none">
+            <Text style={styles.enhanceNoticeText}>{upscale.notice}</Text>
+          </View>
+        )}
 
         {/* Top chrome */}
         {chrome && (
@@ -191,6 +235,27 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
                 onPress={() => onUseAsSource(item)}
               />
             )}
+            {enhanceAvailable && (
+              <ActionButton
+                icon="color-wand-outline"
+                label="Enhance"
+                disabled={isEnhancing || enhanceEligibility === 'too-large'}
+                onPress={() => void upscale.run(item)}
+              />
+            )}
+            {enhanceAvailable && enhanceEligibility === 'ready' && !isEnhancing && (
+              <ActionButton
+                icon="list-circle-outline"
+                label="Queue"
+                onPress={() => {
+                  void enqueueItems([item]).then((r) => {
+                    // Batch took over — drop any interactive run/result so the
+                    // queue owns this item's output from here on.
+                    if (r.queued > 0) upscale.cancel();
+                  });
+                }}
+              />
+            )}
             {onMoveRequest && (
               <ActionButton
                 icon="folder-open-outline"
@@ -228,14 +293,24 @@ function ActionButton({
   label,
   onPress,
   danger,
+  disabled,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   onPress: () => void;
   danger?: boolean;
+  disabled?: boolean;
 }) {
   return (
-    <Pressable style={({ pressed }) => [styles.actionBtn, pressed && { opacity: 0.6 }]} onPress={onPress}>
+    <Pressable
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.actionBtn,
+        pressed && { opacity: 0.6 },
+        disabled && { opacity: 0.35 },
+      ]}
+      onPress={onPress}
+    >
       <Ionicons name={icon} size={22} color={danger ? colors.danger : '#fff'} />
       <Text style={[styles.actionLabel, danger && { color: colors.danger }]}>{label}</Text>
     </Pressable>
@@ -246,6 +321,7 @@ function MediaPage({
   item,
   shouldLoad,
   isActive,
+  displayUriOverride,
   onTap,
   onDismissDrag,
   onDismissEnd,
@@ -253,6 +329,8 @@ function MediaPage({
   item: VaultItem;
   shouldLoad: boolean;
   isActive: boolean;
+  /** Upscaled cache artifact to display instead of the original (or null). */
+  displayUriOverride?: string | null;
   onTap?: () => void;
   onDismissDrag?: (dy: number) => void;
   onDismissEnd?: (dy: number, vy: number) => void;
@@ -261,18 +339,29 @@ function MediaPage({
     if (!shouldLoad) return <View style={styles.center} />;
     return <VideoPage item={item} isActive={isActive} />;
   }
-  return <ImagePage item={item} shouldLoad={shouldLoad} onTap={onTap} onDismissDrag={onDismissDrag} onDismissEnd={onDismissEnd} />;
+  return (
+    <ImagePage
+      item={item}
+      shouldLoad={shouldLoad}
+      displayUriOverride={displayUriOverride}
+      onTap={onTap}
+      onDismissDrag={onDismissDrag}
+      onDismissEnd={onDismissEnd}
+    />
+  );
 }
 
 function ImagePage({
   item,
   shouldLoad,
+  displayUriOverride,
   onTap,
   onDismissDrag,
   onDismissEnd,
 }: {
   item: VaultItem;
   shouldLoad: boolean;
+  displayUriOverride?: string | null;
   onTap?: () => void;
   onDismissDrag?: (dy: number) => void;
   onDismissEnd?: (dy: number, vy: number) => void;
@@ -295,7 +384,7 @@ function ImagePage({
   }
   return (
     <ZoomableImage
-      uri={file.uri}
+      uri={displayUriOverride ?? file.uri}
       style={StyleSheet.absoluteFill}
       onTap={onTap}
       onDismissDrag={onDismissDrag}
@@ -678,6 +767,42 @@ const styles = createThemedStyles({
   },
   actionBtn: { alignItems: 'center', gap: 4, paddingHorizontal: 14, paddingVertical: 4 },
   actionLabel: { color: '#fff', fontSize: 11, fontWeight: '500' },
+  enhanceChipRow: {
+    position: 'absolute',
+    top: 100,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+  enhanceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    borderWidth: 1,
+    borderColor: colors.lineSoft,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  enhanceChipAction: { borderWidth: 1 },
+  enhanceChipText: { color: colors.text, fontSize: 12, fontWeight: '600' },
+  enhanceNoticeWrap: {
+    position: 'absolute',
+    bottom: 110,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+  enhanceNoticeText: {
+    color: colors.textMuted,
+    fontSize: 12,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    overflow: 'hidden',
+  },
   videoWrap: { flex: 1, backgroundColor: '#000' },
   video: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },

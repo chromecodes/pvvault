@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { File, Paths } from 'expo-file-system';
+import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
 import { exportDiagnostics } from '@/lib/diag-log';
@@ -27,6 +28,11 @@ import {
   type ApkUpdateManifest,
 } from '@/lib/apk-updates';
 import { getStats, rebuildSearchIndex, type VaultStats } from '@/lib/db';
+import {
+  getEnhanceSettings,
+  setEnhanceSetting,
+  type EnhanceSettings,
+} from '@/lib/upscale-queue';
 import { MAX_COLUMNS, MIN_COLUMNS, STORY_FPS, useVaultStore, type StoryFit } from '@/lib/store';
 import {
   backfillEmbeddings,
@@ -99,6 +105,18 @@ export default function SettingsScreen() {
   const [diagBusy, setDiagBusy] = useState<'copy' | 'share' | null>(null);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
   const [searchRebuilding, setSearchRebuilding] = useState(false);
+  const [enhance, setEnhance] = useState<EnhanceSettings | null>(null);
+
+  useEffect(() => {
+    void getEnhanceSettings().then(setEnhance);
+  }, []);
+
+  const patchEnhance = (patch: Partial<EnhanceSettings>) => {
+    setEnhance((prev) => (prev ? { ...prev, ...patch } : prev));
+    for (const [k, v] of Object.entries(patch)) {
+      void setEnhanceSetting(k as keyof EnhanceSettings, v as string | number | boolean);
+    }
+  };
 
   const exportDiagText = async (): Promise<string> => {
     const text = await exportDiagnostics();
@@ -635,6 +653,77 @@ export default function SettingsScreen() {
             </SettingField>
           </Section>
 
+          {/* Enhance (v1.2 batch upscaling) */}
+          <Section title="Enhance" icon="color-wand-outline">
+            {enhance ? (
+              <>
+                <SettingField
+                  label="Run window"
+                  hint="Progresses while the app is open; the window decides when."
+                >
+                  <ChipRow
+                    options={[
+                      { value: 'anytime' as const, label: 'Anytime' },
+                      { value: 'night' as const, label: 'Night' },
+                    ]}
+                    value={enhance.windowMode}
+                    onChange={(v) => patchEnhance({ windowMode: v })}
+                    compare={(a, b) => a === b}
+                  />
+                </SettingField>
+                {enhance.windowMode === 'night' ? (
+                  <>
+                    <SettingField label="Window start">
+                      <ChipRow
+                        options={[0, 120, 180, 300].map((m) => ({
+                          value: m,
+                          label: `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`,
+                        }))}
+                        value={enhance.windowStart}
+                        onChange={(v) => patchEnhance({ windowStart: v })}
+                      />
+                    </SettingField>
+                    <SettingField label="Window end">
+                      <ChipRow
+                        options={[240, 300, 360, 480].map((m) => ({
+                          value: m,
+                          label: `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`,
+                        }))}
+                        value={enhance.windowEnd}
+                        onChange={(v) => patchEnhance({ windowEnd: v })}
+                      />
+                    </SettingField>
+                  </>
+                ) : null}
+                <Divider />
+                <View style={styles.lockRow}>
+                  <Text style={[styles.lockLabel, { flex: 1 }]} numberOfLines={2}>
+                    Auto-queue small images after import
+                  </Text>
+                  <Switch
+                    value={enhance.autoEnqueue}
+                    onValueChange={(v) => patchEnhance({ autoEnqueue: v })}
+                    trackColor={{ true: colors.accent, false: colors.line }}
+                    thumbColor="#fff"
+                  />
+                </View>
+                <Pressable
+                  style={({ pressed }) => [{ opacity: pressed ? 0.6 : 1 }]}
+                  onPress={() => router.push('/enhance-queue')}
+                >
+                  <View style={styles.baRow}>
+                    <Ionicons name="list-circle-outline" size={18} color={colors.accent} />
+                    <View style={styles.baBody}>
+                      <Text style={styles.baTitle}>Enhance queue</Text>
+                      <Text style={styles.baSub}>Per-job status, tile progress, cancel</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                  </View>
+                </Pressable>
+              </>
+            ) : null}
+          </Section>
+
           {/* Security */}
           <Section title="Security" icon="shield-half-outline">
             <View style={styles.lockRow}>
@@ -908,13 +997,13 @@ function SettingField({
   children,
 }: {
   label: string;
-  hint: string;
+  hint?: string;
   children: React.ReactNode;
 }) {
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
-      <Text style={styles.fieldHint}>{hint}</Text>
+      {hint ? <Text style={styles.fieldHint}>{hint}</Text> : null}
       {children}
     </View>
   );

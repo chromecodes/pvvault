@@ -17,9 +17,11 @@ import {
 import { loadPrefs, useVaultStore } from '@/lib/store';
 import { checkForApkUpdate } from '@/lib/apk-updates';
 import { resumeQueue, runEmbeddingSweep } from '@/lib/import-queue';
+import { resumeUpscaleQueue } from '@/lib/upscale-queue';
 import { diag, initDiagnostics, setDiagRoute } from '@/lib/diag-log';
 import { AppLock } from '@/components/AppLock';
 import { ImportQueueBanner } from '@/components/ImportQueueBanner';
+import { EnhanceQueueBanner } from '@/components/EnhanceQueueBanner';
 import { UpdatePromptSheet } from '@/components/UpdatePromptSheet';
 import { VaultDarkTheme, colors, radius, spacing, createThemedStyles, useThemePalette } from '@/lib/theme';
 
@@ -66,6 +68,9 @@ export default function RootLayout() {
         await loadPrefs();
         // Restart any background zip imports left unfinished by a previous run.
         void resumeQueue();
+        // v1.2: same for the batch upscale queue (re-queues crash orphans,
+        // skips outputs already on disk, idles outside the run window).
+        void resumeUpscaleQueue();
         // Drain the search FTS backfill in yielded chunks (no-op when done).
         void resumeSearchIndexBackfill();
       } catch (e) {
@@ -154,6 +159,8 @@ export default function RootLayout() {
           </Stack>
           {/* Floating background-import status; visible on every screen. */}
           <ImportQueueBanner />
+          {/* v1.2: batch-enhance status — same pattern, tile-count progress. */}
+          <EnhanceQueueBanner />
           {/* Slide-up update prompt with changelog + download. */}
           <UpdatePromptSheet />
         </View>

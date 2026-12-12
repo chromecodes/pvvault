@@ -4,6 +4,7 @@ import { randomId } from './crypto';
 import { getDb } from './db';
 import { backfillEmbeddings, embeddingCoverage } from './embeddings';
 import { ImportAbortedError, importZip, isZipFile } from './vault';
+import { autoEnqueueAfterEmbeddings, registerHeavyPhaseSignals } from './upscale-queue';
 import { useVaultStore } from './store';
 import { diag } from './diag-log';
 import type { ImportProgress } from './types';
@@ -438,12 +439,22 @@ async function processJob(row: QueueRow): Promise<void> {
  * the app is backgrounded (Android JS-timer stall), so visibility matters.
  */
 let sweepRunning = false;
+/** True while the all-archives embedding sweep is running (runner gate). */
+export function isEmbeddingSweepRunning(): boolean {
+  return sweepRunning;
+}
 export async function runEmbeddingSweep(): Promise<void> {
   if (sweepRunning) return;
   sweepRunning = true;
   diag.info('queue', 'indexing sweep start');
   setLive({ jobId: '', jobName: 'All archives', done: 0, total: 0, currentFile: null, phase: 'embed' });
+  let embeddedIds: string[] = [];
   try {
+    const db = await getDb();
+    const missing = await db.getAllAsync<{ id: string }>(
+      `SELECT id FROM items WHERE type = 'image' AND embedding IS NULL`
+    );
+    embeddedIds = missing.map((r) => r.id);
     for (let attempt = 0; attempt < 3; attempt++) {
       await backfillEmbeddings((p) =>
         setLive({ jobId: '', jobName: 'All archives', done: p.done, total: p.total, currentFile: null, phase: 'embed' })
@@ -460,9 +471,20 @@ export async function runEmbeddingSweep(): Promise<void> {
   }
   setLive(null);
   useVaultStore.getState().bump();
+  // v1.2: auto-enqueue small images after their embedding pass (default OFF;
+  // never overlaps the enhance runner — the ladder gates on this sweep).
+  void autoEnqueueAfterEmbeddings(embeddedIds).catch(() => {});
 }
 
 // ---------- launch resume ----------
+
+// Heavy-phase gate for the upscale runner (v1.2): imports/embeddings active
+// → batch enhancement pauses at its next tile boundary. Registered after the
+// module body (the provider dereferences the store lazily, on each call).
+registerHeavyPhaseSignals(() => ({
+  importActive: useImportQueueStore.getState().active,
+  embeddingActive: isEmbeddingSweepRunning(),
+}));
 
 let resumed = false;
 
