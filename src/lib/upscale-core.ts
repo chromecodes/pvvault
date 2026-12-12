@@ -458,6 +458,36 @@ export function applyOrientation(
   return { data: out, width: t.width, height: t.height };
 }
 
+// ---------- batch eligibility (phase 3) ----------
+
+/** Minimal snapshot the queue needs from a vault item. */
+export interface EligibleItem {
+  id: string;
+  type: string;
+  width: number | null;
+  height: number | null;
+}
+
+export type EligibilityVerdict = 'eligible' | 'not-image' | 'unknown-dims' | 'too-large' | 'already-done';
+
+/**
+ * Batch eligibility (selection-mode "Enhance…", auto-enqueue):
+ * images only, within the input/output caps, not already upscaled.
+ * `unknown-dims` is decided by the caller (auto-enqueue skips unknowns —
+ * they may be huge; interactive enhance allows them, the pipeline re-checks).
+ */
+export function eligibility(
+  item: EligibleItem,
+  alreadyDone: (id: string) => boolean
+): EligibilityVerdict {
+  if (item.type !== 'image') return 'not-image';
+  if (alreadyDone(item.id)) return 'already-done';
+  if (item.width == null || item.height == null) return 'unknown-dims';
+  const cap = checkUpscaleCaps(item.width, item.height, 2);
+  if (!cap.ok) return 'too-large';
+  return 'eligible';
+}
+
 // ---------- runner / scheduler pure logic (phase 3 lives here too) ----------
 
 /**

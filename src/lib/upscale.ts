@@ -6,6 +6,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { loadTensorflowModel, type TfliteModel } from 'react-native-fast-tflite';
 import { parseExif } from './exif';
 import { diag } from './diag-log';
+import { MODEL_ASSET } from './upscale-model-asset';
 import {
   BandAccumulator,
   UPSCALE_TILE,
@@ -41,9 +42,6 @@ import {
  * immune), cooperative cancel via UpscaleAbortedError at tile boundaries.
  * The stored original is never modified.
  */
-
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- Metro asset resolution requires require()
-const MODEL_ASSET = require('../../assets/models/real-esrgan-x2plus.tflite');
 
 /** JPEG quality for the upscaled output (cache-only artifact). */
 const OUTPUT_JPEG_QUALITY = 92;

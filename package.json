@@ -65,6 +65,7 @@
       "reactNativeDirectoryCheck": {
         "exclude": [
           "story-encoder",
+          "thermal-pacing",
           "react-native-fast-tflite"
         ]
       }

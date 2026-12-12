@@ -16,6 +16,7 @@ import { diag } from '@/lib/diag-log';
 import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
 import { formatBytes, formatDate, formatDuration } from '@/lib/format';
 import type { VaultItem } from '@/lib/types';
+import { enqueueItems } from '@/lib/upscale-queue';
 import { useUpscale, type EnhanceEligibility } from '@/hooks/useUpscale';
 import { ZoomableImage } from './ZoomableImage';
 import { VideoPlayer } from './VideoPlayer';
@@ -240,6 +241,19 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
                 label="Enhance"
                 disabled={isEnhancing || enhanceEligibility === 'too-large'}
                 onPress={() => void upscale.run(item)}
+              />
+            )}
+            {enhanceAvailable && enhanceEligibility === 'ready' && !isEnhancing && (
+              <ActionButton
+                icon="list-circle-outline"
+                label="Queue"
+                onPress={() => {
+                  void enqueueItems([item]).then((r) => {
+                    // Batch took over — drop any interactive run/result so the
+                    // queue owns this item's output from here on.
+                    if (r.queued > 0) upscale.cancel();
+                  });
+                }}
               />
             )}
             {onMoveRequest && (

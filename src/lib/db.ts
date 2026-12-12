@@ -20,7 +20,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 13;
+const DB_VERSION = 14;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -206,6 +206,29 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_items_size ON items(size);
     `);
     await installSearchIndex(db);
+  }
+  if (current < 14) {
+    // Scheduled batch upscaling (v1.2): one row per queued image, mirroring
+    // import_queue. Snapshots (name/width/height) let the runner detect
+    // deleted or changed sources without touching `items` in the hot loop.
+    // Search v13 objects (search_fts, searchItems) are untouched.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS upscale_queue (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL,
+        src_name TEXT NOT NULL,
+        src_width INTEGER,
+        src_height INTEGER,
+        scale INTEGER NOT NULL DEFAULT 2,
+        status TEXT NOT NULL DEFAULT 'queued',
+        tiles_done INTEGER NOT NULL DEFAULT 0,
+        tiles_total INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_upscale_queue_status ON upscale_queue(status, created_at);
+    `);
   }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
 }

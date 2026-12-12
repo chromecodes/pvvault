@@ -30,6 +30,7 @@ import { useVaultItems } from '@/hooks/useVaultItems';
 import { useVaultStore, MAX_COLUMNS, MIN_COLUMNS } from '@/lib/store';
 import { importAssets, deleteItemFiles, type ImportProgress } from '@/lib/vault';
 import { deleteItemRows, hasEmbedding, moveItemsToFolder } from '@/lib/db';
+import { enqueueItems } from '@/lib/upscale-queue';
 import { computeAndStoreEmbedding, rankBySimilarityTo, type SimilarityResult } from '@/lib/embeddings';
 import { formatBytes, formatDate, formatDuration } from '@/lib/format';
 import { colors, radius, spacing, createThemedStyles} from '@/lib/theme';
@@ -353,6 +354,25 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
     setSelected(new Set());
   };
 
+  /** Selection-mode "Enhance…": queue every eligible selected image. */
+  const onEnhanceSelected = () => {
+    const picked = items.filter((i) => selected.has(i.id));
+    if (picked.length === 0) return;
+    void (async () => {
+      const report = await enqueueItems(picked);
+      const skipped = report.skippedTooLarge + report.skippedDone;
+      Alert.alert(
+        'Enhance queue',
+        `${report.queued} queued${skipped > 0 ? `, ${skipped} skipped (too large or already done)` : ''}.${
+          report.skippedFull > 0 ? ` ${report.skippedFull} skipped (queue full).` : ''
+        }`,
+        [{ text: 'OK', onPress: () => router.push('/enhance-queue') }]
+      );
+      setSelectMode(false);
+      setSelected(new Set());
+    })();
+  };
+
   const onMoveToFolder = (folderId: string | null) => {
     const ids = pendingMoveIds ?? [...selected];
     if (ids.length === 0) return;
@@ -668,6 +688,9 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
           onBack={exitSelect}
           actions={
             <>
+              {type === 'image' ? (
+                <HeaderIconButton icon="color-wand-outline" onPress={onEnhanceSelected} round />
+              ) : null}
               <HeaderIconButton
                 icon="folder-open-outline"
                 onPress={() => setShowFolderPicker(true)}
