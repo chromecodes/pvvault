@@ -26,7 +26,7 @@ import {
   openInstallPermissionSettings,
   type ApkUpdateManifest,
 } from '@/lib/apk-updates';
-import { getStats, type VaultStats } from '@/lib/db';
+import { getStats, rebuildSearchIndex, type VaultStats } from '@/lib/db';
 import { MAX_COLUMNS, MIN_COLUMNS, STORY_FPS, useVaultStore, type StoryFit } from '@/lib/store';
 import {
   backfillEmbeddings,
@@ -98,6 +98,7 @@ export default function SettingsScreen() {
   const [urlModalVisible, setUrlModalVisible] = useState(false);
   const [diagBusy, setDiagBusy] = useState<'copy' | 'share' | null>(null);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
+  const [searchRebuilding, setSearchRebuilding] = useState(false);
 
   const exportDiagText = async (): Promise<string> => {
     const text = await exportDiagnostics();
@@ -548,6 +549,33 @@ export default function SettingsScreen() {
           </Section>
 
           {/* Stories */}
+          <Section title="Search index" icon="search-outline">
+            <Text style={styles.sectionText}>
+              {'In-vault search runs on a small FTS index built from filenames, folders and metadata. It stays in sync automatically; a rebuild re-derives it from the vault if anything drifts.'}
+            </Text>
+            {searchRebuilding ? (
+              <View style={styles.buildRow}>
+                <ActivityIndicator size="small" color={colors.accent} />
+                <Text style={styles.buildText}>Rebuilding search index…</Text>
+              </View>
+            ) : (
+              <Pressable
+                style={styles.secondaryBtn}
+                onPress={async () => {
+                  setSearchRebuilding(true);
+                  try {
+                    await rebuildSearchIndex();
+                  } finally {
+                    setSearchRebuilding(false);
+                  }
+                }}
+              >
+                <Ionicons name="refresh-outline" size={16} color={colors.text} />
+                <Text style={styles.secondaryBtnText}>Rebuild search index</Text>
+              </Pressable>
+            )}
+          </Section>
+
           <Section title="Stories" icon="film-outline">
             <SettingField
               label="Grouping threshold"

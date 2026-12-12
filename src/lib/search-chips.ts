@@ -52,7 +52,34 @@ export function buildFilterChips(q: SearchQuery): FilterChip[] {
   for (const folder of q.folders) {
     chips.push({ key: `folder-${folder}`, label: `Folder: ${folder}`, token: `folder:${folder}` });
   }
+  for (const camera of q.cameras) {
+    chips.push({ key: `camera-${camera}`, label: `Camera: ${camera}`, token: `camera:${camera}` });
+  }
+  if (q.pixelMin !== null) {
+    // Token serializes back through the grammar in megapixels (exact: the
+    // pixel bound is always an integral MP value from the parser, possibly
+    // +1 for an exclusive `>`).
+    chips.push({
+      key: 'pixelMin',
+      label: `≥ ${mpLabel(q.pixelMin)}`,
+      token: `>=${(q.pixelMin / 1000 / 1000).toString()}mp`,
+    });
+  }
+  if (q.pixelMax !== null) {
+    chips.push({
+      key: 'pixelMax',
+      label: `≤ ${mpLabel(q.pixelMax)}`,
+      token: `<=${(q.pixelMax / 1000 / 1000).toString()}mp`,
+    });
+  }
   return chips;
+}
+
+/** Renders a pixel count as megapixels (`12 MP`, `12.5 MP`). */
+function mpLabel(pixels: number): string {
+  const mp = pixels / 1000 / 1000;
+  const text = Number.isInteger(mp) ? String(mp) : mp.toFixed(1);
+  return `${text} MP`;
 }
 
 function isoDate(ms: number): string {
@@ -84,6 +111,7 @@ export function chipKeyForToken(token: string): string | null {
     if ((key === 'type' || key === 't') && q.types.length === 1) return `type-${q.types[0]}`;
     if ((key === 'fav' || key === 'favorite') && q.fav !== null) return 'fav';
     if ((key === 'folder' || key === 'in') && q.folders.length === 1) return `folder-${q.folders[0]}`;
+    if ((key === 'camera' || key === 'cam') && q.cameras.length === 1) return `camera-${q.cameras[0]}`;
     if ((key === 'before' || key === 'after') && (q.dateMin !== null || q.dateMax !== null)) {
       return q.dateMin !== null ? 'dateMin' : 'dateMax';
     }
@@ -91,6 +119,9 @@ export function chipKeyForToken(token: string): string | null {
   }
   if (/^(>=?|<=?)\d/.test(lower) && (q.sizeMin !== null || q.sizeMax !== null)) {
     return q.sizeMin !== null ? 'sizeMin' : 'sizeMax';
+  }
+  if (/^(>=?|<=?)\d+(?:\.\d+)?mp$/i.test(lower) && (q.pixelMin !== null || q.pixelMax !== null)) {
+    return q.pixelMin !== null ? 'pixelMin' : 'pixelMax';
   }
   return null;
 }

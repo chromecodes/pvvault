@@ -7,9 +7,14 @@
  *  - LIKE: `%token%` fallback for 1–2-char text tokens (trigram tokenizer
  *    cannot index them) and for builds where FTS5 is unavailable.
  *
+ * Both paths match the same text domain: folder + name + ext + the first
+ * SEARCH_META_CAP chars of the metadata blob (Update 5 tier 2 — EXIF /
+ * sidecar metadata such as camera model, lens, prompt), so result rows are
+ * identical whichever path runs.
+ *
  * All identifiers are hardcoded; every user value goes in as a bound `?`.
  */
-import type { SearchQuery } from './search-grammar';
+import { SEARCH_META_CAP, type SearchQuery } from './search-grammar';
 
 export interface SearchSql {
   sql: string;
@@ -50,7 +55,6 @@ export function buildSearchSql(
 ): SearchSql {
   const where: string[] = [];
   const params: (string | number)[] = [];
-  let usedFts = ftsAvailable;
 
   // Media type: UI tab scope + `type:` tokens intersect.
   const types = q.types.length > 0 ? q.types : opts.type ? [opts.type] : [];
@@ -84,6 +88,24 @@ export function buildSearchSql(
     params.push(q.sizeMax);
   }
 
+  // Resolution bounds in pixels (tier-2 facet). NULL dimensions (videos
+  // without probe data) never match — unknown resolution is not a match.
+  if (q.pixelMin !== null) {
+    where.push('(i.width * i.height) >= ?');
+    params.push(q.pixelMin);
+  }
+  if (q.pixelMax !== null) {
+    where.push('(i.width * i.height) <= ?');
+    params.push(q.pixelMax);
+  }
+
+  // `camera:<text>` — substring scoped to the metadata blob only (never the
+  // file name), over the same capped slice the FTS index carries.
+  for (const camera of q.cameras) {
+    where.push(`substr(COALESCE(i.meta_json, ''), 1, ${SEARCH_META_CAP}) LIKE ? ESCAPE '\\'`);
+    params.push(`%${escapeLike(camera)}%`);
+  }
+
   // Date window (epoch ms, inclusive/exclusive from the parser).
   if (q.dateMin !== null) {
     where.push('COALESCE(i.date_taken, i.date_added) >= ?');
@@ -112,6 +134,9 @@ export function buildSearchSql(
   // Text tokens: FTS when the tokenizer can carry them, LIKE otherwise.
   const ftsTokens = q.text.filter((t) => ftsAvailable && t.length >= 3);
   const likeTokens = q.text.filter((t) => !(ftsAvailable && t.length >= 3));
+  // "Used FTS" only when every text token ran through the index; a mixed or
+  // empty text set went (partly) through LIKE.
+  const usedFts = ftsTokens.length > 0 && likeTokens.length === 0;
 
   if (ftsTokens.length > 0) {
     where.push('i.id IN (SELECT item_id FROM search_fts WHERE search_fts MATCH ?)');
@@ -121,13 +146,20 @@ export function buildSearchSql(
   if (likeTokens.length > 0) {
     for (const t of likeTokens) {
       where.push(`(i.name LIKE ? ESCAPE '\\' OR i.ext LIKE ? ESCAPE '\\' OR
-        i.folder_id IN (SELECT id FROM folders WHERE name LIKE ? ESCAPE '\\'))`);
-      params.push(`%${escapeLike(t)}%`, `%${escapeLike(t)}%`, `%${escapeLike(t)}%`);
+        i.folder_id IN (SELECT id FROM folders WHERE name LIKE ? ESCAPE '\\') OR
+        substr(COALESCE(i.meta_json, ''), 1, ${SEARCH_META_CAP}) LIKE ? ESCAPE '\\')`);
+      params.push(
+        `%${escapeLike(t)}%`,
+        `%${escapeLike(t)}%`,
+        `%${escapeLike(t)}%`,
+        `%${escapeLike(t)}%`
+      );
     }
   }
-  if (q.text.length > 0 && !ftsAvailable) usedFts = false;
 
-  const orderCol = SORT_SQL[opts.sortField ?? 'dateAdded'];
+  // Typed callers can only pass whitelisted fields; the fallback keeps a
+  // hostile runtime value from reaching `ORDER BY undefined`.
+  const orderCol = SORT_SQL[opts.sortField ?? 'dateAdded'] ?? SORT_SQL.dateAdded;
   const dir = (opts.sortDir ?? 'desc') === 'asc' ? 'ASC' : 'DESC';
   const tie = dir === 'ASC' ? '>' : '<';
   let pagination = '';
@@ -135,7 +167,7 @@ export function buildSearchSql(
     where.push(`(${orderCol} ${tie} ? OR (${orderCol} = ? AND i.id ${tie} ?))`);
     params.push(opts.cursor.value, opts.cursor.value, opts.cursor.id);
   }
-  pagination = opts.limit ? `LIMIT ${Math.max(1, Math.floor(opts.limit))}` : '';
+  pagination = opts.limit !== undefined ? `LIMIT ${Math.max(1, Math.floor(opts.limit))}` : '';
 
   const sql =
     `SELECT i.id, i.type, i.name, i.file_path, i.thumb_path, i.mime, i.ext, i.size,

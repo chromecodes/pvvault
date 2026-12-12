@@ -16,11 +16,17 @@ import { Thumb } from '@/components/Thumb';
 import { GridSkeleton } from '@/components/Skeleton';
 import { ScreenHeader, HeaderIconButton } from '@/components/ScreenHeader';
 import { ViewerModal } from '@/components/ViewerModal';
-import { getSetting, searchItems } from '@/lib/db';
+import { searchIndexReady, searchItems } from '@/lib/db';
 import { diag, diagSpan } from '@/lib/diag-log';
 import { isEmptyQuery, parseSearch } from '@/lib/search-grammar';
 import { buildFilterChips, chipKeyForToken, type FilterChip } from '@/lib/search-chips';
 import { addRecentSearch, clearRecentSearches, getRecentSearches } from '@/lib/recent-searches';
+import {
+  addSavedFilter,
+  getSavedFilters,
+  removeSavedFilter,
+  type SavedFilter,
+} from '@/lib/saved-filters';
 import { goBack } from '@/lib/nav';
 import { colors, radius, spacing, createThemedStyles } from '@/lib/theme';
 import type { MediaType, VaultItem } from '@/lib/types';
@@ -41,6 +47,10 @@ export default function SearchScreen() {
   const [dbError, setDbError] = useState(false);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
+  const [saved, setSaved] = useState<SavedFilter[]>([]);
+  // When non-null: the raw query awaiting a name in the save-filter modal.
+  const [saveModalFor, setSaveModalFor] = useState<string | null>(null);
+  const [saveName, setSaveName] = useState('');
 
   // One in-flight query: every run carries a generation; stale completions are
   // dropped before they touch state (PLAN.md device-safety: coalesce stale).
@@ -75,7 +85,9 @@ export default function SearchScreen() {
     else setLoading(true);
     try {
       if (ftsRef.current === null) {
-        ftsRef.current = (await getSetting('fts_available')) === '1';
+        // Ready = FTS5 present AND its historical backfill complete; db.ts
+        // re-checks internally, this keeps the diag spans honest.
+        ftsRef.current = await searchIndexReady();
       }
       const fts = ftsRef.current;
       const page = await diagSpan(
@@ -156,6 +168,9 @@ export default function SearchScreen() {
     void getRecentSearches().then((list) => {
       if (alive) setRecent(list);
     });
+    void getSavedFilters().then((list) => {
+      if (alive) setSaved(list);
+    });
     return () => {
       alive = false;
     };
@@ -194,6 +209,23 @@ export default function SearchScreen() {
     setRecent([]);
   }, []);
 
+  const submitSaveFilter = useCallback(() => {
+    const query = saveModalFor;
+    const name = saveName.trim();
+    setSaveModalFor(null);
+    setSaveName('');
+    if (!query || name === '') return;
+    void addSavedFilter(name, query)
+      .then((list) => setSaved(list))
+      .catch(() => {});
+  }, [saveModalFor, saveName]);
+
+  const deleteSavedFilter = useCallback((name: string) => {
+    void removeSavedFilter(name)
+      .then((list) => setSaved(list))
+      .catch(() => {});
+  }, []);
+
   // Back: dismiss the keyboard first so the back gesture closes the screen in
   // two clean steps (keyboard, then screen) instead of one jarring pop.
   useEffect(() => {
@@ -211,10 +243,25 @@ export default function SearchScreen() {
     if (rows === null || (chips.length === 0 && rows.length === 0)) return null;
     return (
       <View style={styles.resultsHeader}>
-        <Text style={styles.resultsCount}>
-          {rows.length} match{rows.length === 1 ? '' : 'es'}
-          {hasTypedText ? ` for '${raw.trim()}'` : ''}
-        </Text>
+        <View style={styles.resultsRow}>
+          <Text style={styles.resultsCount}>
+            {rows.length} match{rows.length === 1 ? '' : 'es'}
+            {hasTypedText ? ` for '${raw.trim()}'` : ''}
+          </Text>
+          {raw.trim() !== '' ? (
+            <Pressable
+              hitSlop={8}
+              style={styles.saveBtn}
+              onPress={() => {
+                setSaveName(raw.trim());
+                setSaveModalFor(raw.trim());
+              }}
+            >
+              <Ionicons name="bookmark-outline" size={17} color={colors.accent} />
+              <Text style={styles.saveBtnText}>Save</Text>
+            </Pressable>
+          ) : null}
+        </View>
         {chips.length > 0 ? (
           <View style={styles.chipRow}>
             {chips.map((chip) => (
@@ -360,15 +407,73 @@ export default function SearchScreen() {
               <Ionicons name="search-outline" size={40} color={colors.textMuted} />
               <Text style={styles.emptyTitle}>Search your vault</Text>
               <Text style={styles.emptyText}>
-                {'Start typing to search your vault — filenames, folders, favorites, size and dates.\n\nTry \'beach\', \'type:video\', \'fav:true\', \'>10mb\' or \'after:2025-06\'.'}
+                {'Start typing to search your vault — filenames, folders, favorites, size, dates and metadata (EXIF / sidecars).\n\nTry \'beach\', \'type:video\', \'fav:true\', \'>10mb\', \'>12mp\', \'camera:pixel\' or \'after:2025-06\'.'}
               </Text>
             </View>
           )}
+          {saved.length > 0 ? (
+            <View style={styles.recentWrap}>
+              <Text style={styles.recentTitle}>Saved filters</Text>
+              {saved.map((f) => (
+                <View key={f.name} style={styles.recentRow}>
+                  <Pressable
+                    style={styles.savedRowMain}
+                    onPress={() => setRaw(f.query)}
+                  >
+                    <Ionicons name="bookmark" size={16} color={colors.accent} />
+                    <View style={styles.savedTextWrap}>
+                      <Text numberOfLines={1} style={styles.savedName}>
+                        {f.name}
+                      </Text>
+                      <Text numberOfLines={1} style={styles.savedQuery}>
+                        {f.query}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  <Pressable hitSlop={8} onPress={() => deleteSavedFilter(f.name)}>
+                    <Ionicons name="trash-outline" size={16} color={colors.textMuted} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : null}
         </ScrollView>
       )}
 
       {viewerIndex !== null && rows !== null && rows.length > 0 ? (
         <ViewerModal items={rows} index={viewerIndex} onClose={() => setViewerIndex(null)} />
+      ) : null}
+
+      {saveModalFor !== null ? (
+        <Pressable style={styles.modalBackdrop} onPress={() => setSaveModalFor(null)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
+            <Text style={styles.modalTitle}>Save filter</Text>
+            <Text style={styles.modalQuery} numberOfLines={2}>
+              {saveModalFor}
+            </Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Filter name"
+              placeholderTextColor={colors.textFaint}
+              value={saveName}
+              onChangeText={setSaveName}
+              autoFocus
+              maxLength={60}
+              onSubmitEditing={submitSaveFilter}
+            />
+            <View style={styles.modalActions}>
+              <Pressable style={styles.modalCancel} onPress={() => setSaveModalFor(null)}>
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.modalSave, saveName.trim() === '' && { opacity: 0.4 }]}
+                onPress={submitSaveFilter}
+              >
+                <Text style={styles.modalSaveText}>Save</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
       ) : null}
     </View>
   );
@@ -414,7 +519,68 @@ const styles = createThemedStyles({
     paddingBottom: spacing.sm,
     gap: spacing.sm,
   },
-  resultsCount: { color: colors.textMuted, fontSize: 13, paddingHorizontal: spacing.xs },
+  resultsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.xs,
+  },
+  resultsCount: { color: colors.textMuted, fontSize: 13 },
+  saveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.lineSoft,
+  },
+  saveBtnText: { color: colors.accent, fontSize: 12, fontWeight: '600' },
+  savedRowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  savedTextWrap: { flex: 1 },
+  savedName: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  savedQuery: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
+  modalBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xl,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  modalTitle: { color: colors.text, fontSize: 16, fontWeight: '700' },
+  modalQuery: { color: colors.textMuted, fontSize: 13 },
+  modalInput: {
+    color: colors.text,
+    fontSize: 15,
+    borderWidth: 1,
+    borderColor: colors.lineSoft,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 9,
+  },
+  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.md },
+  modalCancel: { paddingHorizontal: spacing.md, paddingVertical: 8 },
+  modalCancelText: { color: colors.textMuted, fontSize: 14, fontWeight: '600' },
+  modalSave: {
+    backgroundColor: colors.accent,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 8,
+  },
+  modalSaveText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: {
     flexDirection: 'row',

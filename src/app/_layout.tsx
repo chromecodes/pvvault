@@ -9,7 +9,11 @@ import * as SplashScreen from 'expo-splash-screen';
 import { usePreventScreenCapture } from 'expo-screen-capture';
 import { Ionicons } from '@expo/vector-icons';
 import { ensureVaultDirs, migrateEncryptedFilesToPlain } from '@/lib/vault';
-import { getDb } from '@/lib/db';
+import {
+  cancelSearchIndexBackfill,
+  getDb,
+  resumeSearchIndexBackfill,
+} from '@/lib/db';
 import { loadPrefs, useVaultStore } from '@/lib/store';
 import { checkForApkUpdate } from '@/lib/apk-updates';
 import { resumeQueue, runEmbeddingSweep } from '@/lib/import-queue';
@@ -62,6 +66,8 @@ export default function RootLayout() {
         await loadPrefs();
         // Restart any background zip imports left unfinished by a previous run.
         void resumeQueue();
+        // Drain the search FTS backfill in yielded chunks (no-op when done).
+        void resumeSearchIndexBackfill();
       } catch (e) {
         diag.error('boot', `vault init failed: ${e instanceof Error ? e.message : String(e)}`);
         console.error('Vault init failed:', e);
@@ -100,7 +106,13 @@ export default function RootLayout() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useVaultStore.getState().appLock) setLocked(true);
+      if (state === 'background') {
+        // Never compute while backgrounded: the search backfill pauses at its
+        // next batch boundary and resumes (resumable rowid cursor) up front.
+        cancelSearchIndexBackfill();
+      }
       if (state === 'active') {
+        void resumeSearchIndexBackfill();
         void checkForApkUpdate()
           .then((result) => {
             if (result.available && result.manifest) {

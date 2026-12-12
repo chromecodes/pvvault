@@ -1,6 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import { getMasterKey, randomId } from './crypto';
-import type { SearchQuery } from './search-grammar';
+import { SEARCH_META_CAP, type SearchQuery } from './search-grammar';
 import { buildSearchSql } from './search-query';
 import type {
   DuplicateGroup,
@@ -213,22 +213,63 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
 // ---------- search index (FTS5 with LIKE fallback) ----------
 
 /**
+ * The indexed text per item: folder name + file name + extension + the first
+ * {@link SEARCH_META_CAP} chars of the metadata blob (Update 5 tier 2: EXIF /
+ * sidecar metadata such as camera, lens, prompt — metadata only, never media
+ * contents). Trigger and backfill MUST build the exact same string so the
+ * incremental index and a rebuild stay interchangeable.
+ */
+const SEARCH_ROW_TEXT_SQL =
+  "COALESCE((SELECT group_concat(name, ' ') FROM folders fo WHERE fo.id = NEW_OR_I.folder_id), '')" +
+  " || ' ' || NEW_OR_I.name || ' ' || NEW_OR_I.ext || ' ' ||" +
+  ` substr(COALESCE(NEW_OR_I.meta_json, ''), 1, ${SEARCH_META_CAP})`;
+
+/**
+ * Event-loop turn that does not depend on JS timers — setTimeout callbacks
+ * stall while the Android activity is paused (RN 0.86), which would wedge
+ * the backfill mid-pass. setImmediate is driven by the native module loop.
+ */
+function yieldToUI(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') setImmediate(resolve);
+    else setTimeout(resolve, 0);
+  });
+}
+
+/** Settings write on an explicit handle — MUST be used inside migrations:
+ * `getDb()` still returns the pending open promise there, so the exported
+ * `setSetting` (which awaits `getDb()`) would deadlock the first launch. */
+async function setSettingOn(db: SQLite.SQLiteDatabase, key: string, value: string): Promise<void> {
+  await db.runAsync(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    [key, value]
+  );
+}
+
+/**
  * Creates the search FTS table + sync triggers when the SQLCipher build
- * ships FTS5, records availability in settings, and backfills from items.
+ * ships FTS5, and records availability in settings. The historical backfill
+ * is NOT run here (a 10k-row write must never block first paint — Update 5
+ * device-safety rule); {@link resumeSearchIndexBackfill} drains it in
+ * yielded chunks after launch.
  *
- * The probe runs inside a rolled-back transaction (expo-sqlite exposes no
- * JS-visible FTS5 flag). Fails closed: any error leaves `fts_available = 0`
- * and search uses the LIKE path — identical rows, slower at scale.
+ * The probe creates a temporary FTS5 virtual table and drops it (expo-sqlite
+ * exposes no JS-visible FTS5 flag). Fails closed: any error leaves
+ * `fts_available = 0` and search uses the LIKE path — identical rows.
  */
 async function installSearchIndex(db: SQLite.SQLiteDatabase): Promise<void> {
   let fts = false;
   try {
-    await db.withTransactionAsync(async () => {
-      await db.execAsync(`CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(x)`);
-    });
+    await db.execAsync(`CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(x)`);
     fts = true;
   } catch {
     fts = false;
+  } finally {
+    try {
+      await db.execAsync(`DROP TABLE IF EXISTS temp.fts5_probe`);
+    } catch {
+      // temp schema cleanup is best-effort
+    }
   }
 
   if (fts) {
@@ -240,55 +281,132 @@ async function installSearchIndex(db: SQLite.SQLiteDatabase): Promise<void> {
       );
     `);
     // Keep the index in step with items. Filenames are glued words; trigram
-    // indexing of name+ext+folder text makes substrings findable as-is.
+    // indexing of folder+name+ext+metadata text makes substrings findable.
+    const rowText = SEARCH_ROW_TEXT_SQL.replaceAll('NEW_OR_I', 'new');
     await db.execAsync(`
       CREATE TRIGGER IF NOT EXISTS search_fts_ai AFTER INSERT ON items BEGIN
-        INSERT INTO search_fts(item_id, text)
-        SELECT new.id, COALESCE(folder_text.folder, '') || ' ' || new.name || ' ' || new.ext
-        FROM (
-          SELECT (SELECT group_concat(name, ' ') FROM folders
-                  WHERE id = new.folder_id) AS folder
-        ) AS folder_text;
+        INSERT INTO search_fts(item_id, text) VALUES (new.id, ${rowText});
       END;
       CREATE TRIGGER IF NOT EXISTS search_fts_ad AFTER DELETE ON items BEGIN
         DELETE FROM search_fts WHERE item_id = old.id;
       END;
-      CREATE TRIGGER IF NOT EXISTS search_fts_au AFTER UPDATE OF name, ext, folder_id ON items BEGIN
+      CREATE TRIGGER IF NOT EXISTS search_fts_au AFTER UPDATE OF name, ext, folder_id, meta_json ON items BEGIN
         DELETE FROM search_fts WHERE item_id = old.id;
-        INSERT INTO search_fts(item_id, text)
-        SELECT new.id, COALESCE(folder_text.folder, '') || ' ' || new.name || ' ' || new.ext
-        FROM (
-          SELECT (SELECT group_concat(name, ' ') FROM folders
-                  WHERE id = new.folder_id) AS folder
-        ) AS folder_text;
+        INSERT INTO search_fts(item_id, text) VALUES (new.id, ${rowText});
       END;
     `);
   }
 
-  await setSetting('fts_available', fts ? '1' : '0');
-  await backfillSearchIndex(db, fts);
+  await setSettingOn(db, 'fts_available', fts ? '1' : '0');
+  if (fts) {
+    // Historical rows still need indexing — resumeSearchIndexBackfill()
+    // drains them chunk-by-chunk after launch. Until it finishes,
+    // searchIndexReady() is false and queries take the LIKE path, which
+    // returns the same rows (the index is a pure speed upgrade).
+    await setSettingOn(db, 'fts_backfill_rowid', '0');
+    await setSettingOn(db, 'fts_backfill_done', '0');
+  } else {
+    await setSettingOn(db, 'fts_backfill_done', '1');
+  }
 }
 
-/** Rebuilds the FTS index from the items table (the drift recovery path). */
+/** Rowids of the search index backfill are drained in batches of this size. */
+const SEARCH_BACKFILL_BATCH = 200;
+let searchBackfillRunning = false;
+let searchBackfillCancelled = false;
+
+/**
+ * Drains the pending FTS backfill in yielded chunks (import-queue pattern:
+ * persisted rowid cursor, resumable across kills, never blocks the UI).
+ * Called at launch and whenever the app returns to the foreground; a no-op
+ * when the index is complete or a run is already active.
+ */
+export async function resumeSearchIndexBackfill(): Promise<void> {
+  if (searchBackfillRunning) return;
+  const db = await getDb();
+  if ((await getSetting('fts_available')) !== '1') return;
+  if ((await getSetting('fts_backfill_done')) === '1') return;
+  searchBackfillCancelled = false;
+  searchBackfillRunning = true;
+  try {
+    let cursor = Number((await getSetting('fts_backfill_rowid')) ?? 0) || 0;
+    for (;;) {
+      if (searchBackfillCancelled) return;
+      const rows = await db.getAllAsync<{
+        rid: number;
+        id: string;
+        name: string;
+        ext: string;
+        folder_id: string | null;
+        meta_json: string | null;
+      }>(
+        'SELECT rowid AS rid, id, name, ext, folder_id, meta_json FROM items WHERE rowid > ? ORDER BY rowid LIMIT ?',
+        [cursor, SEARCH_BACKFILL_BATCH]
+      );
+      if (rows.length === 0) {
+        await setSetting('fts_backfill_done', '1');
+        return;
+      }
+      await db.withTransactionAsync(async () => {
+        for (const r of rows) {
+          const folder = r.folder_id
+            ? await db.getFirstAsync<{ name: string }>('SELECT name FROM folders WHERE id = ?', [
+                r.folder_id,
+              ])
+            : null;
+          const text =
+            `${folder?.name ?? ''} ${r.name} ${r.ext} ` +
+            (r.meta_json ? r.meta_json.slice(0, SEARCH_META_CAP) : '');
+          await db.runAsync('INSERT OR REPLACE INTO search_fts(item_id, text) VALUES (?, ?)', [
+            r.id,
+            text,
+          ]);
+        }
+      });
+      cursor = rows[rows.length - 1].rid;
+      await setSetting('fts_backfill_rowid', String(cursor));
+      await yieldToUI();
+    }
+  } finally {
+    searchBackfillRunning = false;
+  }
+}
+
+/**
+ * Cooperative cancel for the backfill — polled at batch boundaries only,
+ * so a cancelled run never leaves a half-written batch (each batch commits
+ * atomically and the cursor only advances after its batch).
+ */
+export function cancelSearchIndexBackfill(): void {
+  searchBackfillCancelled = true;
+}
+
+/**
+ * Whether queries may use the FTS path: FTS5 present AND the historical
+ * backfill has completed. While false, search routes text through LIKE —
+ * identical rows, honest results during the backfill window.
+ */
+export async function searchIndexReady(): Promise<boolean> {
+  return (await getSetting('fts_available')) === '1' && (await getSetting('fts_backfill_done')) === '1';
+}
+
+/**
+ * Rebuilds the FTS index from the items table (the drift recovery path,
+ * also the Settings maintenance action). Clears the index and re-runs the
+ * same chunked, yielding backfill.
+ */
 export async function rebuildSearchIndex(): Promise<void> {
   const db = await getDb();
-  const fts = (await getSetting('fts_available')) === '1';
-  await backfillSearchIndex(db, fts);
-}
-
-async function backfillSearchIndex(db: SQLite.SQLiteDatabase, fts: boolean): Promise<void> {
-  if (!fts) return;
+  if ((await getSetting('fts_available')) !== '1') return;
+  if (searchBackfillRunning) cancelSearchIndexBackfill();
+  // Wait out a concurrent run (it stops at its next batch boundary).
+  while (searchBackfillRunning) await yieldToUI();
   await db.withTransactionAsync(async () => {
     await db.runAsync('DELETE FROM search_fts');
-    // INSERT OR REPLACE keeps a future chunked backfill resumable by rowid.
-    await db.runAsync(`
-      INSERT OR REPLACE INTO search_fts(item_id, text)
-      SELECT i.id,
-             COALESCE((SELECT group_concat(name, ' ') FROM folders fo WHERE fo.id = i.folder_id), '')
-               || ' ' || i.name || ' ' || i.ext
-      FROM items i
-    `);
   });
+  await setSetting('fts_backfill_rowid', '0');
+  await setSetting('fts_backfill_done', '0');
+  await resumeSearchIndexBackfill();
 }
 
 // ---------- diagnostics log ----------
@@ -377,7 +495,11 @@ export async function searchItems(
   ftsAvailable: boolean,
   opts: Parameters<typeof buildSearchSql>[2] = {}
 ): Promise<SearchPage> {
-  const built = buildSearchSql(q, ftsAvailable, opts);
+  // Fail closed: unless the FTS index is fully populated (present + backfill
+  // complete), text goes through the LIKE path — identical rows, so results
+  // stay correct while the backfill is still draining.
+  const fts = ftsAvailable && (await searchIndexReady());
+  const built = buildSearchSql(q, fts, opts);
   if ((built as { empty?: boolean }).empty) return { items: [], nextCursor: null };
   const db = await getDb();
   const rows = await db.getAllAsync<VaultItem>(built.sql, built.params);

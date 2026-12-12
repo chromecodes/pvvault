@@ -1,80 +1,162 @@
+/**
+ * SQL-builder tests written from PLAN.md Update 5:
+ *  - parameterized SQL only (no user text interpolated),
+ *  - FTS path for ≥3-char text tokens, LIKE fallback otherwise,
+ *  - both paths must express the same match domain (name/ext/folder/metadata),
+ *  - whitelisted sorts + keyset pagination.
+ */
 import { describe, expect, it } from 'vitest';
-import { parseSearch } from '../search-grammar';
-import { buildSearchSql } from '../search-query';
+import { isEmptyQuery, parseSearch } from '../search-grammar';
+import { buildSearchSql, type SearchSortField } from '../search-query';
 
-describe('buildSearchSql — shape and safety', () => {
-  it('empty query lists everything (scoped by tab type)', () => {
-    const r = buildSearchSql(parseSearch(''), true, { type: 'image', limit: 120 });
-    expect(r.sql).toContain('i.type IN (?)');
-    expect(r.params).toEqual(['image']);
-    expect(r.sql).toContain('LIMIT 120');
+const FTS_ON = true;
+
+describe('search query builder', () => {
+  it('never interpolates user text into SQL', () => {
+    const q = parseSearch("beach'; DROP TABLE items;-- Robert\"); SELECT * FROM x");
+    const { sql, params } = buildSearchSql(q, FTS_ON);
+    const strings = params.filter((p): p is string => typeof p === 'string');
+    expect(strings.length).toBeGreaterThan(0);
+    expect(strings.some((s) => s.includes('DROP'))).toBe(true);
+    expect(sql).not.toContain('DROP');
+    expect(sql).not.toContain('Robert');
+    expect(sql).toContain('?');
   });
 
-  it('no user text is interpolated into SQL', () => {
-    const r = buildSearchSql(parseSearch("beach'; DROP TABLE items;-- '"), true, {});
-    expect(r.sql).not.toContain('DROP');
-    expect(r.params.some((p) => String(p).includes('DROP'))).toBe(true);
+  it('escapes LIKE wildcards in user text', () => {
+    const q = parseSearch('a%b_c\\d');
+    const { params } = buildSearchSql(q, false); // force LIKE path
+    expect(params).toContain('%a\\%b\\_c\\\\d%');
   });
 
-  it('sort columns are whitelisted only', () => {
-    const expected: Record<string, string> = {
-      dateAdded: 'i.date_added',
-      dateTaken: 'COALESCE(i.date_taken, i.date_added)',
-      name: 'i.name COLLATE NOCASE',
-      size: 'i.size',
-    };
-    for (const f of ['dateAdded', 'dateTaken', 'name', 'size'] as const) {
-      const r = buildSearchSql(parseSearch(''), true, { sortField: f, sortDir: 'asc' });
-      expect(r.sql).toContain(`ORDER BY ${expected[f]} ASC, i.id ASC`);
-    }
-  });
-});
-
-describe('buildSearchSql — FTS vs LIKE routing', () => {
-  it('routes ≥3-char tokens to FTS, short ones to LIKE', () => {
-    const r = buildSearchSql(parseSearch('beach ea'), true, {});
-    expect(r.usedFts).toBe(true);
-    expect(r.sql).toContain('search_fts MATCH ?');
-    expect(r.sql).toContain('i.name LIKE ?');
-    expect(r.params).toContain('"beach"');
-    expect(r.params).toContain('%ea%');
+  it('escapes double quotes in FTS phrases', () => {
+    const q = parseSearch('say "hi" now');
+    const { params, usedFts } = buildSearchSql(q, FTS_ON);
+    expect(usedFts).toBe(true);
+    expect(params[0]).toBe('"say" """hi""" "now"');
   });
 
-  it('falls back to all-LIKE when FTS is unavailable', () => {
-    const r = buildSearchSql(parseSearch('beach ea'), false, {});
-    expect(r.usedFts).toBe(false);
-    expect(r.sql).not.toContain('search_fts');
-    expect(r.params.filter((p) => typeof p === 'string' && p.includes('%beach%')).length).toBeGreaterThan(0);
+  it('uses FTS only for ≥3-char tokens', () => {
+    const q3 = parseSearch('beach');
+    expect(buildSearchSql(q3, FTS_ON).usedFts).toBe(true);
+    const q2 = parseSearch('ab');
+    expect(buildSearchSql(q2, FTS_ON).usedFts).toBe(false);
+    const mixed = parseSearch('beach ab');
+    expect(buildSearchSql(mixed, FTS_ON).usedFts).toBe(false);
   });
 
-  it('wraps FTS tokens in phrases and escapes quotes', () => {
-    const r = buildSearchSql(parseSearch('a"b beach'), true, {});
-    expect(r.params).toContain('"a""b" "beach"');
-  });
-});
-
-describe('buildSearchSql — structured filters', () => {
-  it('type filter intersects with the tab scope', () => {
-    const r = buildSearchSql(parseSearch('type:video'), true, { type: 'image' });
-    expect((r as { empty?: boolean }).empty).toBe(true);
+  it('reports usedFts=false when FTS is unavailable', () => {
+    const q = parseSearch('beach');
+    const built = buildSearchSql(q, false);
+    expect(built.usedFts).toBe(false);
+    expect(built.sql).toContain('LIKE');
   });
 
-  it('favorite, size, dates, folders, numbers all parameterize', () => {
-    const q = parseSearch('fav:true >2mb after:2025-06 folder:trip 4032');
-    const r = buildSearchSql(q, true, {});
-    expect(r.params).toContain(1);
-    expect(r.params).toContain(2 * 1000 ** 2 + 1);
-    expect(r.params).toContain(Date.UTC(2025, 5, 1));
-    expect(r.params).toContain('%trip%');
-    expect(r.params.filter((p) => p === 4032).length).toBe(4);
+  it('usedFts=false when the query has no text tokens at all', () => {
+    const q = parseSearch('type:image');
+    expect(buildSearchSql(q, FTS_ON).usedFts).toBe(false);
   });
 
-  it('keyset cursor is applied with sort direction', () => {
-    const r = buildSearchSql(parseSearch(''), true, {
+  it('LIKE fallback also searches the metadata slice (identical domain to FTS)', () => {
+    const q = parseSearch('canon');
+    const built = buildSearchSql(q, false);
+    expect(built.sql).toContain('meta_json');
+    expect(built.params.some((p) => p === '%canon%')).toBe(true);
+  });
+
+  it('FTS path matches through the search_fts index', () => {
+    const q = parseSearch('beach');
+    const built = buildSearchSql(q, FTS_ON);
+    expect(built.sql).toContain('search_fts MATCH');
+    expect(built.params).toContain('"beach"');
+  });
+
+  it('intersect UI tab scope with type: tokens', () => {
+    const both = parseSearch('type:image type:video');
+    const built = buildSearchSql(both, FTS_ON, { type: 'image' });
+    expect((built as { empty?: boolean }).empty).toBeUndefined();
+    expect(built.params).toContain('image');
+    expect(built.params).not.toContain('video');
+
+    const single = parseSearch('type:image');
+    const ok = buildSearchSql(single, FTS_ON, { type: 'image' });
+    expect(ok.params).toContain('image');
+  });
+
+  it('empty result marker is honored for contradiction queries', () => {
+    const q = parseSearch('type:video');
+    const built = buildSearchSql(q, FTS_ON, { type: 'image' });
+    expect((built as { empty?: boolean }).empty).toBe(true);
+    expect(isEmptyQuery(q)).toBe(false);
+  });
+
+  it('whitelists sorts and falls back to dateAdded on unknown runtime values', () => {
+    const q = parseSearch('beach');
+    const legit = buildSearchSql(q, FTS_ON, { sortField: 'name', sortDir: 'asc' });
+    expect(legit.sql).toContain('ORDER BY i.name COLLATE NOCASE ASC');
+    const hostile = buildSearchSql(q, FTS_ON, {
+      sortField: 'date_added; DROP TABLE items' as unknown as SearchSortField,
+    });
+    expect(hostile.sql).not.toContain('DROP');
+    expect(hostile.sql).toContain('ORDER BY i.date_added DESC');
+  });
+
+  it('builds keyset cursor clauses with direction-correct operators', () => {
+    const q = parseSearch('beach');
+    const desc = buildSearchSql(q, FTS_ON, {
       sortField: 'dateAdded',
       sortDir: 'desc',
-      cursor: { value: 1700000000000, id: 'abc' },
+      cursor: { value: 123, id: 'it1' },
     });
-    expect(r.sql).toContain('(i.date_added < ? OR (i.date_added = ? AND i.id < ?))');
+    expect(desc.sql).toContain('(i.date_added < ? OR (i.date_added = ? AND i.id < ?))');
+    expect(desc.params).toContain(123);
+
+    const asc = buildSearchSql(q, FTS_ON, {
+      sortField: 'name',
+      sortDir: 'asc',
+      cursor: { value: 'IMG_0001.jpg', id: 'it1' },
+    });
+    expect(asc.sql).toContain('(i.name COLLATE NOCASE > ?');
+  });
+
+  it('applies LIMIT only when a limit is given, floored at 1', () => {
+    const q = parseSearch('beach');
+    expect(buildSearchSql(q, FTS_ON).sql).not.toContain('LIMIT');
+    expect(buildSearchSql(q, FTS_ON, { limit: 50 }).sql).toContain('LIMIT 50');
+    expect(buildSearchSql(q, FTS_ON, { limit: 0 }).sql).toContain('LIMIT 1');
+  });
+
+  it('encodes size, date, folder, fav and number filters', () => {
+    const q = parseSearch('>10mb after:2025 folder:trip fav:true 800');
+    const { sql, params } = buildSearchSql(q, FTS_ON);
+    expect(sql).toContain('i.size >= ?');
+    expect(params).toContain(10_000_001);
+    expect(sql).toContain('COALESCE(i.date_taken, i.date_added) >= ?');
+    expect(params).toContain(Date.UTC(2025, 0, 1));
+    expect(sql).toContain('i.folder_id IN (SELECT id FROM folders WHERE name LIKE ?');
+    expect(params).toContain('%trip%');
+    expect(sql).toContain('i.favorite = ?');
+    expect(params).toContain(1);
+    expect(sql).toContain('i.width = ?');
+    expect(params).toContain(800);
+  });
+
+  it('encodes resolution (pixel) bounds and camera tokens (tier 2)', () => {
+    const q = parseSearch('>12mp <2.5mp camera:canon cam:pixel');
+    const { sql, params } = buildSearchSql(q, FTS_ON);
+    expect(sql).toContain('(i.width * i.height) >= ?');
+    expect(params).toContain(12_000_001);
+    expect(sql).toContain('(i.width * i.height) <= ?');
+    expect(params).toContain(2_500_000 - 1);
+    expect(sql).toContain("substr(COALESCE(i.meta_json, ''), 1, 2000) LIKE ? ESCAPE '\\'");
+    expect(params).toContain('%canon%');
+    expect(params).toContain('%pixel%');
+  });
+
+  it('selects the full VaultItem column set (viewer handoff works from search)', () => {
+    const built = buildSearchSql(parseSearch('beach'), FTS_ON);
+    expect(built.sql).toContain('i.meta_json');
+    expect(built.sql).toContain('i.favorite');
+    expect(built.sql).toContain('i.thumb_path');
   });
 });

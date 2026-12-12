@@ -8,9 +8,19 @@
  *  - `fav:true|false` (also `favorite:`)
  *  - `before:<date>` / `after:<date>` — `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`
  *  - `>10mb` / `<1gb` / `>500kb` — size bounds (bare number = bytes)
+ *  - `>12mp` / `<2mp` — resolution bounds in megapixels (Update 5 tier 2)
+ *  - `camera:<text>` — substring over the stored metadata blob (camera model,
+ *    lens, sidecar fields) (Update 5 tier 2)
  *  - bare numbers: match size, width/height, or year
  * Unknown `key:value` tokens degrade to free text — never an error.
  */
+
+/**
+ * How much of the stored metadata blob (meta_json) participates in search —
+ * the same capped slice is carried by the FTS index (db.ts) and matched by
+ * the LIKE path (search-query.ts), keeping both paths equivalent.
+ */
+export const SEARCH_META_CAP = 2000;
 
 export interface SearchQuery {
   /** Substring(s) to match across name/ext/folder text. */
@@ -19,11 +29,16 @@ export interface SearchQuery {
   types: ('image' | 'video')[];
   /** `folder:name` tokens — name substring, case-insensitive. */
   folders: string[];
+  /** `camera:pixel` tokens — substring over the metadata blob. */
+  cameras: string[];
   /** `fav:true` / `fav:false`. */
   fav: boolean | null;
   /** Size bounds in bytes. */
   sizeMin: number | null;
   sizeMax: number | null;
+  /** Resolution bounds in pixels (width × height). */
+  pixelMin: number | null;
+  pixelMax: number | null;
   /** Time window as epoch ms bounds (null = unbounded). */
   dateMin: number | null;
   dateMax: number | null;
@@ -100,9 +115,12 @@ export function parseSearch(raw: string): SearchQuery {
     text: [],
     types: [],
     folders: [],
+    cameras: [],
     fav: null,
     sizeMin: null,
     sizeMax: null,
+    pixelMin: null,
+    pixelMax: null,
     dateMin: null,
     dateMax: null,
     numbers: [],
@@ -130,6 +148,10 @@ export function parseSearch(raw: string): SearchQuery {
         else q.text.push(token);
         continue;
       }
+      if (key === 'camera' || key === 'cam') {
+        q.cameras.push(value);
+        continue;
+      }
       if (key === 'before' || key === 'after') {
         const window = parseDateWindow(value);
         if (window) {
@@ -147,17 +169,24 @@ export function parseSearch(raw: string): SearchQuery {
       continue;
     }
 
-    // Size bounds: >10mb, <1.5gib, >=2kb, <=500b
+    // Size bounds: >10mb, <1.5gib, >=2kb, <=500b — then resolution bounds in
+    // megapixels: >12mp, <2.5mp (width × height, 1 MP = 10⁶ pixels).
     const bound = /^(>=?|<=?)(\d+(?:\.\d+)?)([a-z]*)$/i.exec(token);
     if (bound) {
       const bytes = parseSize(`${bound[2]}${bound[3]}`);
-      if (bytes !== null) {
-        if (bound[1] === '>' || bound[1] === '>=') {
-          const min = bound[1] === '>' ? bytes + 1 : bytes;
-          q.sizeMin = Math.max(q.sizeMin ?? -Infinity, min);
+      const mp = /^mp$/i.test(bound[3]) ? Math.round(Number(bound[2]) * 1000 * 1000) : null;
+      const value = bytes ?? mp;
+      if (value !== null) {
+        const isMin = bound[1] === '>' || bound[1] === '>=';
+        // Strict bounds exclude the boundary on both ends: >N → N+1, <N → N-1
+        // (values are integers, so this is exactly "strictly less/greater").
+        const clamped = bound[1] === '>' ? value + 1 : bound[1] === '<' ? value - 1 : value;
+        if (isMin) {
+          if (bytes !== null) q.sizeMin = Math.max(q.sizeMin ?? -Infinity, clamped);
+          else q.pixelMin = Math.max(q.pixelMin ?? -Infinity, clamped);
         } else {
-          const max = bound[1] === '<' ? bytes - 1 : bytes;
-          q.sizeMax = Math.min(q.sizeMax ?? Infinity, max);
+          if (bytes !== null) q.sizeMax = Math.min(q.sizeMax ?? Infinity, clamped);
+          else q.pixelMax = Math.min(q.pixelMax ?? Infinity, clamped);
         }
         continue;
       }
@@ -180,9 +209,12 @@ export function isEmptyQuery(q: SearchQuery): boolean {
     q.text.length === 0 &&
     q.types.length === 0 &&
     q.folders.length === 0 &&
+    q.cameras.length === 0 &&
     q.fav === null &&
     q.sizeMin === null &&
     q.sizeMax === null &&
+    q.pixelMin === null &&
+    q.pixelMax === null &&
     q.dateMin === null &&
     q.dateMax === null &&
     q.numbers.length === 0
