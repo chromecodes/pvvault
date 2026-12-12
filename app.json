@@ -67,12 +67,6 @@
       ],
       "./plugins/with-vault-security.js",
       "./plugins/with-release-signing.js",
-      [
-        "./plugins/with-tailscale-cleartext.js",
-        {
-          "ips": ["100.109.68.0"]
-        }
-      ],
       "expo-font",
       "expo-sharing",
       "expo-status-bar",
@@ -81,7 +75,8 @@
       "expo-asset"
     ],
     "extra": {
-      "updateManifestUrl": "https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json"
+      "updateManifestUrl": "https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json",
+      "cleartextHttpHosts": ["100.109.68.0"]
     },
     "experiments": {
       "typedRoutes": true,

@@ -11,25 +11,34 @@ const REQUEST_INSTALL_PACKAGES = 'android.permission.REQUEST_INSTALL_PACKAGES';
 const NETWORK_SECURITY_CONFIG_NAME = 'network_security_config';
 
 /**
- * Extracts a cleartext update hostname only when an explicit http:// URL is configured.
- * Production builds (empty or https://) return null so cleartext stays disabled everywhere.
+ * Resolves cleartext-allowed hosts:
+ * - the hostname of an explicitly configured http:// update manifest URL, plus
+ * - config.extra.cleartextHttpHosts (e.g. Tailscale node IPs) always allowed.
+ * Empty list (production default: empty or https:// manifest URL, no extras)
+ * keeps cleartext disabled everywhere.
  */
-function resolveCleartextUpdateHost(config) {
+function resolveCleartextHosts(config) {
+  const hosts = [];
   const rawUrl = (
     process.env.PVVAULT_UPDATE_MANIFEST_URL ||
     config.extra?.updateManifestUrl ||
     ''
   ).trim();
-  if (!rawUrl.startsWith('http://')) {
-    return null;
+  if (rawUrl.startsWith('http://')) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname) hosts.push(parsed.hostname);
+    } catch {
+      // ignore malformed URL — no host from it
+    }
   }
-
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.hostname || null;
-  } catch {
-    return null;
+  const extras = config.extra?.cleartextHttpHosts;
+  if (Array.isArray(extras)) {
+    for (const h of extras) {
+      if (typeof h === 'string' && h.trim()) hosts.push(h.trim());
+    }
   }
+  return hosts;
 }
 
 function escapeXml(value) {
@@ -41,9 +50,12 @@ function escapeXml(value) {
     .replace(/'/g, '&apos;');
 }
 
-function buildNetworkSecurityConfigXml(cleartextHost) {
-  const domainBlock = cleartextHost
-    ? `\n  <domain-config cleartextTrafficPermitted="true">\n    <domain includeSubdomains="false">${escapeXml(cleartextHost)}</domain>\n  </domain-config>`
+function buildNetworkSecurityConfigXml(cleartextHosts) {
+  const domains = cleartextHosts
+    .map((h) => `    <domain includeSubdomains="false">${escapeXml(h)}</domain>`)
+    .join('\n');
+  const domainBlock = domains
+    ? `\n  <domain-config cleartextTrafficPermitted="true">\n${domains}\n  </domain-config>`
     : '';
 
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -81,7 +93,7 @@ function withVaultSecurityManifest(config) {
  * explicit, version-controlled, and forbids global cleartext traffic.
  */
 function withNetworkSecurityConfigXml(config) {
-  const cleartextHost = resolveCleartextUpdateHost(config);
+  const cleartextHosts = resolveCleartextHosts(config);
 
   return withDangerousMod(config, [
     'android',
@@ -97,7 +109,7 @@ function withNetworkSecurityConfigXml(config) {
       fs.mkdirSync(xmlDir, { recursive: true });
       fs.writeFileSync(
         path.join(xmlDir, `${NETWORK_SECURITY_CONFIG_NAME}.xml`),
-        buildNetworkSecurityConfigXml(cleartextHost),
+        buildNetworkSecurityConfigXml(cleartextHosts),
         'utf8'
       );
       return cfg;
