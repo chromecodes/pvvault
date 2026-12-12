@@ -3,6 +3,15 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.2.1] - 2026-12-13
+
+### Fixed
+- **In-app updates on tailnet IPs** — the update-fetch path rejected plain-HTTP URLs
+  because the Android build forbade all cleartext traffic, so `http://100.x.x.x` update
+  servers (explicitly allowed by the app's URL policy) never worked. A config plugin now
+  permits cleartext **only** to the configured Tailscale node IP(s); everything else
+  stays HTTPS-only. SHA-256 + size verification of downloaded APKs is unchanged.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added
