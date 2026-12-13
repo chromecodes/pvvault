@@ -9,8 +9,9 @@ import Animated, {
 } from 'react-native-reanimated';
 
 /**
- * Pinch-zoom + double-tap-zoom + pan-when-zoomed image, plus the gallery
- * signature: vertical drag (when not zoomed) drives swipe-down-to-dismiss.
+ * Pinch-zoom (focal-point anchored) + double-tap-zoom + pan-when-zoomed image,
+ * plus the gallery signature: vertical drag (when not zoomed) drives
+ * swipe-down-to-dismiss.
  * Mount fresh per image (parent should key by item id).
  */
 export function ZoomableImage({
@@ -30,8 +31,13 @@ export function ZoomableImage({
   const savedScale = useSharedValue(1);
   const translateX = useSharedValue(0);
   const translateY = useSharedValue(0);
-  const savedTx = useSharedValue(0);
-  const savedTy = useSharedValue(0);
+  // Decorated-view size (focal coords are view-relative; the transform's origin
+  // is the view center) + pan bookkeeping for incremental deltas.
+  const viewW = useSharedValue(0);
+  const viewH = useSharedValue(0);
+  const lastPanX = useSharedValue(0);
+  const lastPanY = useSharedValue(0);
+  const prevPointers = useSharedValue(0);
 
   const settle = () => {
     'worklet';
@@ -42,27 +48,48 @@ export function ZoomableImage({
     }
   };
 
+  // Focal-point zoom: each frame re-anchors so the content under the midpoint
+  // of the fingers stays under it. Transform order translate→scale means
+  // pos = t + s·c (origin = view center), so keeping f fixed while scaling by
+  // k requires: t' = f + k·(t − f).
   const pinch = Gesture.Pinch()
     .onStart(() => {
       savedScale.value = scale.value;
     })
     .onUpdate((e) => {
-      scale.value = clamp(savedScale.value * e.scale, 1, 5);
+      const next = clamp(savedScale.value * e.scale, 1, 5);
+      const k = next / scale.value;
+      const fx = e.focalX - viewW.value / 2;
+      const fy = e.focalY - viewH.value / 2;
+      translateX.value = fx + k * (translateX.value - fx);
+      translateY.value = fy + k * (translateY.value - fy);
+      scale.value = next;
     })
     .onEnd(() => {
       settle();
     });
 
+  // One-finger drag while zoomed. Incremental deltas (not saved+translation)
+  // so it composes with the pinch's focal re-anchoring. Suppressed while a
+  // second pointer is down or the count just changed: pan's translation is
+  // centroid-based, so a finger landing/lifting would teleport the image.
   const pan = Gesture.Pan()
     .minDistance(6)
-    .onStart(() => {
-      savedTx.value = translateX.value;
-      savedTy.value = translateY.value;
+    .onStart((e) => {
+      lastPanX.value = 0;
+      lastPanY.value = 0;
+      prevPointers.value = e.numberOfPointers;
     })
     .onUpdate((e) => {
-      if (scale.value > 1) {
-        translateX.value = savedTx.value + e.translationX;
-        translateY.value = savedTy.value + e.translationY;
+      const dx = e.translationX - lastPanX.value;
+      const dy = e.translationY - lastPanY.value;
+      lastPanX.value = e.translationX;
+      lastPanY.value = e.translationY;
+      const countChanged = e.numberOfPointers !== prevPointers.value;
+      prevPointers.value = e.numberOfPointers;
+      if (scale.value > 1 && e.numberOfPointers === 1 && !countChanged) {
+        translateX.value += dx;
+        translateY.value += dy;
       }
     })
     .onEnd(() => {
@@ -118,7 +145,13 @@ export function ZoomableImage({
 
   return (
     <GestureDetector gesture={gesture}>
-      <Animated.View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+      <Animated.View
+        style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
+        onLayout={(e) => {
+          viewW.value = e.nativeEvent.layout.width;
+          viewH.value = e.nativeEvent.layout.height;
+        }}
+      >
         {/* expo-image, not RN Image: RN decodes the FULL-resolution photo into
           * a software bitmap on the Java heap (48+ MB per 12 MP shot — the
           * viewer OOM-crashed the app). expo-image (Glide) downsamples to the
