@@ -118,7 +118,7 @@ export function ExportSheet({
   const motion = useSheetMotion(onClose, working);
 
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={motion.close}>
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={motion.close}>
       <Animated.View style={[styles.backdrop, motion.backdropStyle]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={motion.close} />
         <Animated.View

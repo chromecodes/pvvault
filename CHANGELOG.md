@@ -3,6 +3,15 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.2.2] - 2026-12-13
+
+### Fixed
+- **Gray screen after closing overlay sheets** (Android 15 / ColorOS) — the custom
+  reanimated exit animation raced the native `Modal` dismissal, leaving the dim scrim
+  stuck over the whole screen. Modal-mounted sheets (sort menu, folder picker, enhance
+  sheet, merge, export, text input) now dismiss immediately and let the native
+  `animationType="fade"` own the transition; non-modal animations are unchanged.
+
 ## [1.2.1] - 2026-12-13
 
 ### Fixed

@@ -66,8 +66,19 @@ export function MotionItem({
   return <Animated.View style={[animatedStyle, style]}>{children}</Animated.View>;
 }
 
-/** Sheet/dialog backdrop + panel motion with animated dismiss. */
-export function useSheetMotion(onClose: () => void, dismissDisabled = false) {
+/**
+ * Sheet/dialog backdrop + panel motion with animated dismiss.
+ *
+ * `nativeModalExit`: for screens mounted inside an RN <Modal>, skip the reanimated
+ * exit and dismiss immediately — on Android 15/ColorOS the custom exit races the
+ * native modal window dismissal and the dim scrim can stick as a full-screen gray.
+ * Use `animationType="fade"` on the Modal so the OS owns the close transition.
+ */
+export function useSheetMotion(
+  onClose: () => void,
+  dismissDisabled = false,
+  nativeModalExit = true,
+) {
   const progress = useSharedValue(0);
   useEffect(() => {
     progress.value = withTiming(1, {
@@ -78,10 +89,14 @@ export function useSheetMotion(onClose: () => void, dismissDisabled = false) {
 
   const close = useCallback(() => {
     if (dismissDisabled) return;
+    if (nativeModalExit) {
+      onClose();
+      return;
+    }
     progress.value = withTiming(0, { duration: MOTION.duration.quick, easing: MOTION.easing.exit }, (finished) => {
       if (finished) onClose();
     });
-  }, [dismissDisabled, onClose, progress]);
+  }, [dismissDisabled, nativeModalExit, onClose, progress]);
 
   const backdropStyle = useAnimatedStyle(() => ({ opacity: progress.value }));
   const sheetStyle = useAnimatedStyle(() => ({

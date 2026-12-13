@@ -822,7 +822,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       <Modal
         visible={sortMenuOpen}
         transparent
-        animationType="none"
+        animationType="fade"
         onRequestClose={sortMotion.close}
       >
         <Animated.View style={[styles.backdrop, sortMotion.backdropStyle]}>

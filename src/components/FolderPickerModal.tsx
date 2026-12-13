@@ -60,7 +60,7 @@ export function FolderPickerModal({ currentFolderId, onClose, onPick }: Props) {
   const motion = useSheetMotion(onClose);
 
   return (
-    <Modal visible transparent animationType="none" onRequestClose={motion.close}>
+    <Modal visible transparent animationType="fade" onRequestClose={motion.close}>
       <Animated.View style={[styles.backdrop, motion.backdropStyle]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={motion.close} />
         <Animated.View style={[styles.card, motion.dialogStyle]}>

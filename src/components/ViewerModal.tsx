@@ -568,7 +568,7 @@ function InfoSheet({
   const motion = useSheetMotion(onClose);
 
   return (
-    <Modal visible transparent animationType="none" onRequestClose={motion.close}>
+    <Modal visible transparent animationType="fade" onRequestClose={motion.close}>
       <Animated.View style={[styles.sheetBackdrop, motion.backdropStyle]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={motion.close} />
         <Animated.View style={[styles.sheet, motion.sheetStyle]}>
