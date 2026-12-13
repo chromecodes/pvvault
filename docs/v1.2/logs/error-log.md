@@ -2,7 +2,8 @@
 
 Errors and incidents from the 1.2.0 → 1.2.3 line. Status: ✅ fixed · 🟡 mitigated · ❌ open.
 
-> Scope: `7f4252c` (1.2.0-11) → `a1c6497` (1.2.1-12) → `189b457` (1.2.2-13) → 1.2.3-14.
+> Scope: `7f4252c` (1.2.0-11) → `a1c6497` (1.2.1-12) → `189b457` (1.2.2-13) → `bd5e3a7`
+> (1.2.3-14) → post-1.2.3 viewer fixes (`2450944` expo-image, `11feedb` focal zoom).
 > See [v1.2 plan](../plan.md) · [Build log](./build-log.md)
 
 ---
@@ -64,6 +65,19 @@ the host rebooted (~16 h earlier) while the `tailscale serve` route (HTTPS :443 
 (`~/.config/systemd/user/pvvault-update.service`, `Restart=on-failure`,
 `loginctl enable-linger`), so reboots and logouts can't take it down. 1.2.3-14
 re-published; manifest sha256 verified against the APK bytes.
+
+### ERR-107 — Viewer OOM from full-resolution decodes ✅ *(post-1.2.3)*
+**Symptom:** the image viewer could exhaust the Java heap while browsing 12 MP
+photos — a separate OOM source from ERR-101's mount storm (that fix shrank the
+per-cycle garbage; this one removes the largest single allocations).
+**Cause:** React Native's `Image` (`Animated.Image` in `ZoomableImage`) decoded the
+FULL-resolution photo into a software bitmap on the Java heap — 48+ MB per 12 MP
+shot — regardless of the size it is displayed at.
+**Fix:** the viewer renders via `expo-image` (Glide), which downsamples to the view
+size and decodes into native/graphics memory instead of the Java heap
+(`contentFit="contain"`, `recyclingKey` per uri, 100 ms fade-in). The zoom/pan
+transform moved to a wrapping `Animated.View`, so gesture behavior is unchanged.
+Commit `2450944`.
 
 ---
 

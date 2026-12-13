@@ -3,6 +3,30 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Focal-point pinch zoom in the viewer** — zooming anchors at the midpoint between
+  your fingers instead of the view center: pinch into a corner and that corner follows
+  your fingers (per-frame re-anchoring `t' = f + k·(t − f)` against the pinch focal
+  point). One-finger panning while zoomed is unchanged in feel, now applied as
+  incremental deltas and guarded against pointer-count jumps so a finger landing or
+  lifting mid-gesture can't teleport the image. Double-tap zoom remains center-anchored.
+
+### Fixed
+- **Viewer OOM from full-resolution decodes** — React Native's `Image` decoded the
+  entire photo into a software bitmap on the Java heap (~48+ MB per 12 MP shot,
+  independent of display size), OOM-crashing the viewer on real vaults (ERR-107).
+  The viewer now renders via `expo-image` (Glide), which downsamples to the view size
+  and decodes into native/graphics memory. Zoom/pan/dismiss gestures ride a wrapping
+  animated view, so behavior is unchanged.
+
+### Tests
+- **Favorites persistence round-trip** — runs the real `db.ts` against file-backed
+  SQLite and simulates a process kill (handles abandoned without `close()`, WAL
+  replayed on the next open) to prove a favorite set before a kill is still set after
+  relaunch — and that un-favoriting persists too.
+
 ## [1.2.3] - 2026-12-14
 
 ### Added

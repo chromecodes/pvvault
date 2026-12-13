@@ -13,10 +13,10 @@ Private, on-device vault for images and videos, with on-device AI grouping
 | [development.md](./development.md) | Setup, commands, native builds, tests, conventions, release |
 | [logs/build-log.md](./logs/build-log.md) | Verification/build history: checks, exports, dependency ops, assets |
 | [logs/error-log.md](./logs/error-log.md) | Every bug/crash/warning hit while building v1, with root cause + fix |
-| [`../CHANGELOG.md`](../CHANGELOG.md) | Versioned changelog (v1.0.0 + initial MVP) |
-| [logs/build-log.md](./logs/build-log.md) | Build / verification history |
-| [logs/error-log.md](./logs/error-log.md) | Bugs hit during development + root causes + fixes |
-| [../CHANGELOG.md](../CHANGELOG.md) | Release notes |
+| [`../../CHANGELOG.md`](../../CHANGELOG.md) | Versioned changelog |
+
+> v1.1 (in-vault search) and v1.2 (upscaling) docs live in [`../v1.1/`](../v1.1/)
+> and [`../v1.2/`](../v1.2/), each with its own `logs/`.
 
 ## 30-second overview
 

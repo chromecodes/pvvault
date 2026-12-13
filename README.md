@@ -20,15 +20,17 @@ A private, on-device vault for images and videos. Nothing leaves the phone.
 
 ## Documentation
 
-Full docs live in [`docs/`](./docs/README.md):
+Versioned docs live in `docs/` (v1 index: [`docs/v1.0/README.md`](./docs/v1.0/README.md)):
 
-- [Architecture](./docs/architecture.md) · [Features](./docs/features.md) ·
-  [Stories algorithm](./docs/stories.md) · [Data model](./docs/data-model.md) ·
-  [Security](./docs/security.md) · [Development](./docs/development.md)
-- [Build log](./docs/logs/build-log.md) · [Error log](./docs/logs/error-log.md) ·
-  [Changelog](./CHANGELOG.md)
-- [Build log](./docs/logs/build-log.md) · [Error log](./docs/logs/error-log.md) ·
-  [Changelog](./CHANGELOG.md)
+- **v1 reference** — [Architecture](./docs/v1.0/architecture.md) · [Features](./docs/v1.0/features.md) ·
+  [Stories algorithm](./docs/v1.0/stories.md) · [Data model](./docs/v1.0/data-model.md) ·
+  [Security](./docs/v1.0/security.md) · [Development](./docs/v1.0/development.md) ·
+  [Deployment & updates](./docs/v1.0/deployment-and-updates.md)
+- **v1.1 — in-vault search**: [plan + implementation](./docs/v1.1/PLAN.md)
+- **v1.2 — upscaling / Enhance**: [plan](./docs/v1.2/plan.md)
+- **Logs** — [error log](./docs/v1.2/logs/error-log.md) · [build log](./docs/v1.2/logs/build-log.md)
+  (earlier captures per version under `docs/v*/logs/`)
+- [Changelog](./CHANGELOG.md)
 
 ## Stack
 
