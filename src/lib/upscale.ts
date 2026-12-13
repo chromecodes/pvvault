@@ -2,10 +2,11 @@ import { Buffer } from 'buffer';
 import jpeg from 'jpeg-js';
 import { Asset } from 'expo-asset';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { Directory, File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import { loadTensorflowModel, type TfliteModel } from 'react-native-fast-tflite';
 import { parseExif } from './exif';
 import { diag } from './diag-log';
+import { vaultEnhancedDir } from './vault';
 import { MODEL_ASSET } from './upscale-model-asset';
 import {
   BandAccumulator,
@@ -35,18 +36,25 @@ import {
  *      model, clamp to [0,1], linear-blend into the output band.
  *   4. Finalize output rows band-by-band into ONE preallocated RGBA buffer
  *      (≤16 MB for a 4 MP output) — never a full-size float accumulator.
- *   5. Single jpeg-js encode() → `cache/upscaled/<id>.x2.jpg`.
+ *   5. Single jpeg-js encode() → `pvvault/enhanced/<id>.x2.jpg`.
  *
  * Safety: input hard cap 8 MP (refused, never attempted), output budget
  * 4 MP by default, `setImmediate` yield between tiles (RN 0.86 timer-stall
  * immune), cooperative cancel via UpscaleAbortedError at tile boundaries.
- * The stored original is never modified.
+ * The stored original is never modified — the enhanced version is kept
+ * alongside it (since 1.2.3) as a preserved extended version the viewer can
+ * toggle, share and export.
  */
 
-/** JPEG quality for the upscaled output (cache-only artifact). */
+/** JPEG quality for the upscaled output. */
 const OUTPUT_JPEG_QUALITY = 92;
 
-export const UPSCALED_DIR = new Directory(Paths.cache, 'upscaled');
+/**
+ * Preserved enhanced versions. Durable (app documents dir, NOT the cache) so
+ * they survive restarts, are never swept by the OS, and ride along in vault
+ * backups. Files are named `<itemId>.x2.jpg`; existence IS the state.
+ */
+export const UPSCALED_DIR = vaultEnhancedDir;
 
 /** Where a finished 2× output for an item lives. */
 export function upscaledFileFor(itemId: string): File {
@@ -117,7 +125,7 @@ export interface UpscaleProgress {
 
 export interface UpscaleOptions {
   scale?: number;
-  /** Vault item id — names the output `cache/upscaled/<id>.x2.jpg`. */
+  /** Vault item id — names the output `pvvault/enhanced/<id>.x2.jpg`. */
   id: string;
   onProgress?: (p: UpscaleProgress) => void;
   /** Cooperative cancel — polled at tile boundaries only. */

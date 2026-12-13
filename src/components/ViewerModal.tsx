@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, BackHandler, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import * as Sharing from 'expo-sharing';
 import PagerView from 'react-native-pager-view';
 import Animated, {
   useAnimatedStyle,
@@ -53,6 +54,17 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   // instantly and the grid picks it up on the next bump().
   const [favOverrides, setFavOverrides] = useState<Record<string, boolean>>({});
   const isFav = item ? (favOverrides[item.id] ?? !!item.favorite) : false;
+
+  // Version toggle (since 1.2.3): a preserved 2× enhanced version exists on
+  // disk per item; the viewer displays it by default and this per-item state
+  // flips the display back to the original. `revert` (Info sheet) removes
+  // the enhanced file entirely.
+  const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
+  const showingOriginal = item ? !!showOriginal[item.id] : false;
+  const toggleVersion = () => {
+    if (!item) return;
+    setShowOriginal((m) => ({ ...m, [item.id]: !showingOriginal }));
+  };
   const toggleFavorite = () => {
     if (!item) return;
     const next = !isFav;
@@ -111,6 +123,23 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
     opacity: backdrop.value,
   }));
 
+  // Share the version currently displayed — the preserved 2× enhanced file
+  // when active, otherwise the stored original.
+  const onShare = () => {
+    if (!item) return;
+    void (async () => {
+      try {
+        if (!(await Sharing.isAvailableAsync())) return;
+        const enhancedUri = showingOriginal ? null : upscale.enhancedUri(item.id);
+        const uri = enhancedUri ?? mediaFileFor(item).uri;
+        const mimeType = enhancedUri ? 'image/jpeg' : item.mime || 'image/jpeg';
+        await Sharing.shareAsync(uri, { mimeType, dialogTitle: 'Share image' });
+      } catch {
+        /* user dismissed the share sheet — non-fatal */
+      }
+    })();
+  };
+
   const onDelete = () => {
     if (!item) return;
     Alert.alert('Delete this item?', 'It will be permanently removed from the vault.', [
@@ -146,25 +175,32 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
             // Only mount media for nearby pages — a vault can hold thousands of
             // items and rendering every player/image would stall the viewer.
             const near = Math.abs(idx - page) <= 2;
+            // Far pages are inert placeholders — and deliberately NOT
+            // Animated.Views. Wrapping every page in the shared `pageStyle`
+            // registered a Reanimated style updater per item (thousands on a
+            // real vault, all updated on every dismiss-drag frame) and made
+            // each open/close a Fabric mount storm over the full item count.
+            // That was the memory bomb behind the popup-close OOM crashes.
+            if (!near) {
+              return <View key={it.id} style={styles.pageWrap} />;
+            }
             return (
               <Animated.View key={it.id} style={[styles.pageWrap, pageStyle]}>
-                {near ? (
-                  <MediaPage
-                    item={it}
-                    shouldLoad={Math.abs(idx - page) <= 1}
-                    isActive={idx === page}
-                    displayUriOverride={upscale.enhancedUri(it.id)}
-                    onTap={() => setChrome((c) => !c)}
-                    onDismissDrag={onDismissDrag}
-                    onDismissEnd={onDismissEnd}
-                  />
-                ) : null}
+                <MediaPage
+                  item={it}
+                  shouldLoad={Math.abs(idx - page) <= 1}
+                  isActive={idx === page}
+                  displayUriOverride={showOriginal[it.id] ? null : upscale.enhancedUri(it.id)}
+                  onTap={() => setChrome((c) => !c)}
+                  onDismissDrag={onDismissDrag}
+                  onDismissEnd={onDismissEnd}
+                />
               </Animated.View>
             );
           })}
         </PagerView>
 
-        {/* Enhance status overlay: live tile progress + revert chip */}
+        {/* Enhance status overlay: live tile progress, then the version toggle */}
         {item && !isVideo && (isEnhancing || shownEnhancedUri) && (
           <View style={styles.enhanceChipRow} pointerEvents="box-none">
             {isEnhancing ? (
@@ -177,11 +213,23 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
             ) : shownEnhancedUri ? (
               <Pressable
                 style={[styles.enhanceChip, styles.enhanceChipAction]}
-                onPress={() => upscale.revert(item.id)}
+                onPress={toggleVersion}
+                accessibilityLabel={
+                  showingOriginal ? 'Show enhanced version' : 'Show original version'
+                }
               >
-                <Ionicons name="sparkles" size={13} color={colors.ok} />
-                <Text style={[styles.enhanceChipText, { color: colors.ok }]}>
-                  Enhanced 2× · tap to revert
+                <Ionicons
+                  name="swap-horizontal"
+                  size={13}
+                  color={showingOriginal ? colors.textMuted : colors.ok}
+                />
+                <Text
+                  style={[
+                    styles.enhanceChipText,
+                    { color: showingOriginal ? colors.textMuted : colors.ok },
+                  ]}
+                >
+                  {showingOriginal ? 'Original · tap for enhanced 2×' : 'Enhanced 2× · tap for original'}
                 </Text>
               </Pressable>
             ) : null}
@@ -228,6 +276,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
               label="Info"
               onPress={() => setShowInfo(true)}
             />
+            <ActionButton icon="share-outline" label="Share" onPress={onShare} />
             {!isVideo && onUseAsSource && (
               <ActionButton
                 icon="sparkles-outline"
@@ -272,6 +321,14 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
           <InfoSheet
             item={item}
             onClose={() => setShowInfo(false)}
+            onRemoveEnhanced={
+              !isVideo && upscale.hasEnhanced(item.id)
+                ? () => {
+                    upscale.revert(item.id);
+                    setShowOriginal((m) => ({ ...m, [item.id]: false }));
+                  }
+                : undefined
+            }
             onMove={
               onMoveRequest
                 ? () => {
@@ -494,10 +551,12 @@ function exifDisplay(name: string, value: string | number): string {
 function InfoSheet({
   item,
   onClose,
+  onRemoveEnhanced,
   onMove,
 }: {
   item: VaultItem;
   onClose: () => void;
+  onRemoveEnhanced?: () => void;
   onMove?: () => void;
 }) {
   const [folderName, setFolderName] = useState<string | null>(item.folder_id ? null : 'Unfiled');
@@ -676,6 +735,22 @@ function InfoSheet({
                     </Text>
                   </View>
                 ) : null}
+              </DetailSection>
+            ) : null}
+
+            {onRemoveEnhanced ? (
+              <DetailSection title="Enhanced version">
+                <View style={styles.detailRow}>
+                  <View style={styles.detailText}>
+                    <Text style={styles.detailLabel}>2× upscale</Text>
+                    <Text style={styles.detailValue}>
+                      Saved with this item — used by the viewer toggle, Share, and vault backup
+                    </Text>
+                  </View>
+                  <Pressable hitSlop={8} style={styles.copyBtn} onPress={onRemoveEnhanced}>
+                    <Ionicons name="trash-outline" size={16} color={colors.danger} />
+                  </Pressable>
+                </View>
               </DetailSection>
             ) : null}
 

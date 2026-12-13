@@ -9,6 +9,8 @@ import {
   deleteUpscaledOutput,
   isUpscaleModelReady,
   upscaleImage,
+  upscaledFileFor,
+  UPSCALED_DIR,
   type UpscaleProgress,
 } from '@/lib/upscale';
 import { mediaFileFor } from '@/lib/vault';
@@ -25,8 +27,9 @@ import type { VaultItem } from '@/lib/types';
  * - Fail closed: the action is hidden entirely while the model is missing
    (`modelReady === false`); run errors fall back to the original with a
  *   quiet notice. The stored original is NEVER modified.
- * - The swapped URI lives only in component state; the file itself is a
- *   disposable cache artifact (`cache/upscaled/<id>.x2.jpg`).
+ * - Enhanced versions are PRESERVED on disk (`pvvault/enhanced/<id>.x2.jpg`)
+ *   and hydrated from there on mount, so the toggle, share and export keep
+ *   working across restarts. `revert` deletes the file for good.
  */
 
 export type EnhanceEligibility = 'ready' | 'too-large' | 'checking' | 'unavailable';
@@ -51,6 +54,30 @@ export function useUpscale() {
       .catch(() => {
         if (alive) setModelReady(false);
       });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Hydrate preserved enhanced versions from disk once per mount — the file
+  // layout is the source of truth, so the toggle/share/export survive
+  // restarts with no extra persistence.
+  useEffect(() => {
+    let alive = true;
+    const hydrate = async () => {
+      try {
+        if (!UPSCALED_DIR.exists) return;
+        const found: Record<string, string> = {};
+        for (const child of UPSCALED_DIR.list()) {
+          const match = /^(.+)\.x2\.jpg$/.exec(child.name);
+          if (match && child.exists) found[match[1]] = upscaledFileFor(match[1]).uri;
+        }
+        if (alive && Object.keys(found).length > 0) setEnhanced((m) => ({ ...found, ...m }));
+      } catch {
+        // Non-fatal: the viewer just shows originals.
+      }
+    };
+    void hydrate();
     return () => {
       alive = false;
     };
@@ -177,5 +204,7 @@ export function useUpscale() {
     eligibilityFor,
     isBusy: (itemId: string) => busyItemId === itemId,
     enhancedUri: (itemId: string) => enhanced[itemId] ?? null,
+    /** True when a preserved 2× version exists on disk (hydrated on mount). */
+    hasEnhanced: (itemId: string) => enhanced[itemId] !== undefined,
   };
 }

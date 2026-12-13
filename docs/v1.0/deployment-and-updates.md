@@ -343,17 +343,24 @@ Serve a single static directory (e.g., `~/pvvault-updates/`):
 
 ### 6.2 Recommended Serving Stack (Loopback + Tailscale Serve)
 
-Run a lightweight static server bound strictly to loopback (`127.0.0.1:8787`) and expose it only to your tailnet over HTTPS via `tailscale serve`:
+Run the zero-dependency publisher/server bound to loopback (`127.0.0.1:8787`) and expose it only to your tailnet over HTTPS via `tailscale serve`:
 
 ```bash
-# Terminal / systemd service: bind static server locally only
-npx --yes serve -l tcp://127.0.0.1:8787 --no-clipboard ~/pvvault-updates
-# Or Python stdlib:
-# python3 -m http.server 8787 --bind 127.0.0.1 --directory ~/pvvault-updates
+node scripts/serve-update.mjs --dir ~/pvvault-updates --port 8787 \
+  --base-url https://<node>.<tailnet>.ts.net/pvvault
 
 # Expose via Tailscale HTTPS (persists in background)
 tailscale serve --bg --set-path /pvvault http://127.0.0.1:8787
 ```
+
+> **Operational note (2026-12-14):** the server must run as a **linger-enabled
+> systemd user service**, not a hand-started terminal process. A hand-started
+> instance died with a host reboot while the `tailscale serve` route stayed
+> up, so every `/pvvault/*` request returned **502 Bad Gateway** for hours.
+> Fix: `~/.config/systemd/user/pvvault-update.service` (ExecStart runs
+> `serve-update.mjs`, `Restart=on-failure`) + `sudo loginctl enable-linger
+> <user>`. Verify with
+> `curl -s https://<node>.<tailnet>.ts.net/pvvault/update.json`.
 
 **Production-grade static headers (Caddy example for LAN or Tailscale):**
 

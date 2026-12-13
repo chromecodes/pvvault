@@ -4,14 +4,16 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { decryptBytes, deriveKeyFromPassphrase, encryptBytes } from './crypto';
 import { dumpBackupData, restoreBackupData } from './db';
 import { parseFileMeta } from './metadata';
-import { ensureVaultDirs, vaultFilesDir, vaultThumbsDir } from './vault';
+import { upscaledFileFor } from './upscale';
+import { ensureVaultDirs, vaultEnhancedDir, vaultFilesDir, vaultThumbsDir } from './vault';
 import type { VaultBackupData } from './types';
 
 /**
  * Passphrase-encrypted vault backup.
  *
  * Layout: `PVVLT1` | salt(16) | AES-256-GCM(zip)   where the zip holds
- * `backup.json` + every media/thumbnail/sidecar file under files/, thumbs/, meta/.
+ * `backup.json` + every media/thumbnail/sidecar file under files/, thumbs/, meta/,
+ * plus preserved 2× enhanced versions under enhanced/.
  * The whole archive is built in memory — guarded to a sane size for v1.
  */
 
@@ -35,7 +37,18 @@ function concat(parts: Uint8Array[]): Uint8Array {
 export async function exportVaultBackup(passphrase: string): Promise<string> {
   ensureVaultDirs();
   const data = await dumpBackupData();
-  const totalBytes = data.items.reduce((n, i) => n + (i.size || 0), 0);
+  // Guard covers originals + preserved enhanced versions (both held in RAM
+  // while the zip is built).
+  const totalBytes =
+    data.items.reduce((n, i) => n + (i.size || 0), 0) +
+    data.items.reduce((n, i) => {
+      try {
+        const enh = upscaledFileFor(i.id);
+        return n + (enh.exists ? enh.size : 0);
+      } catch {
+        return n;
+      }
+    }, 0);
   if (totalBytes > MAX_BACKUP_BYTES) {
     throw new Error('Vault is too large for a single backup file');
   }
@@ -55,6 +68,8 @@ export async function exportVaultBackup(passphrase: string): Promise<string> {
       const side = new File(vaultFilesDir, sidePath);
       if (side.exists) entries[`meta/${sidePath}`] = await side.bytes();
     }
+    const enhanced = upscaledFileFor(item.id);
+    if (enhanced.exists) entries[`enhanced/${item.id}.x2.jpg`] = await enhanced.bytes();
   }
 
   // media is already compressed — store (level 0) to keep it fast.
@@ -120,6 +135,12 @@ export async function restoreVaultBackup(uri: string, passphrase: string): Promi
         if (dest.exists) dest.delete();
         await dest.write(side);
       }
+    }
+    const enhanced = entries[`enhanced/${item.id}.x2.jpg`];
+    if (enhanced) {
+      const dest = new File(vaultEnhancedDir, `${item.id}.x2.jpg`);
+      if (dest.exists) dest.delete();
+      await dest.write(enhanced);
     }
   }
 

@@ -68,9 +68,11 @@ export interface ImportZipOptions extends ImportFilesOptions {
 export const vaultDir = new Directory(Paths.document, 'pvvault');
 export const vaultFilesDir = new Directory(vaultDir, 'files');
 export const vaultThumbsDir = new Directory(vaultDir, 'thumbs');
+/** Preserved 2× enhanced versions (`enhanced/<itemId>.x2.jpg`) — durable, unlike cache. */
+export const vaultEnhancedDir = new Directory(vaultDir, 'enhanced');
 
 export function ensureVaultDirs(): void {
-  for (const dir of [vaultDir, vaultFilesDir, vaultThumbsDir]) {
+  for (const dir of [vaultDir, vaultFilesDir, vaultThumbsDir, vaultEnhancedDir]) {
     if (!dir.exists) {
       dir.create({ intermediates: true, idempotent: true });
     }
@@ -628,6 +630,11 @@ export async function deleteItemFiles(items: VaultItem[]): Promise<void> {
         if (sf.exists) sf.delete();
       } catch {}
     }
+    // The preserved 2× enhanced version must not outlive its item.
+    try {
+      const enh = new File(vaultEnhancedDir, `${item.id}.x2.jpg`);
+      if (enh.exists) enh.delete();
+    } catch {}
   }
 }
 

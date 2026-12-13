@@ -586,16 +586,19 @@ export async function resumeUpscaleQueue(): Promise<void> {
   });
 }
 
+/**
+ * Enhanced versions are PRESERVED (since 1.2.3): an output file is an orphan
+ * only when its vault item no longer exists. Files for live items are kept
+ * so the viewer can keep toggling/sharing/exporting them.
+ */
 async function cleanupOrphans(): Promise<void> {
   try {
     if (!UPSCALED_DIR.exists) return;
     const db = await getDb();
-    const keep = await db.getAllAsync<{ item_id: string }>(
-      `SELECT DISTINCT item_id FROM upscale_queue WHERE status IN ('queued','running')`
-    );
-    const keepIds = new Set(keep.map((r) => `${r.item_id}.x2.jpg`));
+    const keep = await db.getAllAsync<{ id: string }>(`SELECT id FROM items`);
+    const keepIds = new Set(keep.map((r) => `${r.id}.x2.jpg`));
     for (const child of UPSCALED_DIR.list()) {
-      if (child instanceof File) continue;
+      if (!(child instanceof File)) continue;
       if (!keepIds.has(child.name)) {
         try {
           if (child.exists) child.delete();

@@ -3,9 +3,36 @@
 All notable changes to PVVault. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versioning is [SemVer](https://semver.org/).
 
+## [1.2.3] - 2026-12-14
+
+### Added
+- **Preserved enhanced versions** — a finished 2× Enhance output is now kept as an
+  extended version of the item, stored in the vault dir (`pvvault/enhanced/<id>.x2.jpg`,
+  was a disposable cache artifact). It survives restarts: the viewer hydrates the list
+  from disk, so no extra persistence is needed.
+- **Original ⇄ Enhanced toggle in the viewer** — the old "tap to revert" chip became a
+  version toggle: enhanced shows by default, one tap swaps to the original and back.
+- **Share** — new action in the viewer shares the currently displayed version (enhanced
+  or original) via the system share sheet.
+- **Backups include enhanced versions** — `exportVaultBackup` adds `enhanced/` entries
+  (and counts their size in the 600 MB guard); restore writes them back.
+
+### Fixed
+- `deleteItemFiles` now removes the item's enhanced version too (it previously leaked
+  in cache until the next queue sweep).
+- The upscale queue's orphan sweep had an inverted `instanceof File` check that made it
+  a silent no-op; it now deletes only outputs whose vault item no longer exists.
+
 ## [1.2.2] - 2026-12-13
 
 ### Fixed
+- **OOM crash when closing popups (info / sort / overlay)** — the image viewer mounted
+  one `Animated.View` per vault item (thousands on a real vault), each registering a
+  Reanimated style updater and all re-diffed on every swipe and close. Live profiling on
+  the Nord showed ~90 MB of Java-heap garbage per viewer/popup cycle; rapid cycles piled
+  up to the 402 MB heap limit and crashed inside the close-time Fabric mount batch.
+  Far pager pages are now inert plain `View`s — only the active window (±2 pages) is
+  animated, cutting per-cycle mount work by ~99.9%.
 - **Gray screen after closing overlay sheets** (Android 15 / ColorOS) — the custom
   reanimated exit animation raced the native `Modal` dismissal, leaving the dim scrim
   stuck over the whole screen. Modal-mounted sheets (sort menu, folder picker, enhance
