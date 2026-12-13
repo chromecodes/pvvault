@@ -1,4 +1,5 @@
-import { type StyleProp, type ImageStyle } from 'react-native';
+import { StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { Image } from 'expo-image';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
@@ -20,7 +21,7 @@ export function ZoomableImage({
   onDismissEnd,
 }: {
   uri: string;
-  style?: StyleProp<ImageStyle>;
+  style?: StyleProp<ViewStyle>;
   onTap?: () => void;
   onDismissDrag?: (dy: number) => void;
   onDismissEnd?: (dy: number, vy: number) => void;
@@ -118,11 +119,19 @@ export function ZoomableImage({
   return (
     <GestureDetector gesture={gesture}>
       <Animated.View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-        <Animated.Image
-          source={{ uri }}
-          style={[style, animatedStyle]}
-          resizeMode="contain"
-        />
+        {/* expo-image, not RN Image: RN decodes the FULL-resolution photo into
+          * a software bitmap on the Java heap (48+ MB per 12 MP shot — the
+          * viewer OOM-crashed the app). expo-image (Glide) downsamples to the
+          * view size and decodes into native/graphics memory instead. */}
+        <Animated.View style={[style, animatedStyle]}>
+          <Image
+            source={{ uri }}
+            style={StyleSheet.absoluteFill}
+            contentFit="contain"
+            recyclingKey={uri}
+            transition={100}
+          />
+        </Animated.View>
       </Animated.View>
     </GestureDetector>
   );
