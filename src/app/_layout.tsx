@@ -14,7 +14,7 @@ import {
   getDb,
   resumeSearchIndexBackfill,
 } from '@/lib/db';
-import { loadPrefs, useVaultStore } from '@/lib/store';
+import { flushPendingPrefs, loadPrefs, useStoriesStore, useVaultStore } from '@/lib/store';
 import { checkForApkUpdate } from '@/lib/apk-updates';
 import { resumeQueue, runEmbeddingSweep } from '@/lib/import-queue';
 import { resumeUpscaleQueue } from '@/lib/upscale-queue';
@@ -69,6 +69,9 @@ export default function RootLayout() {
         initMemoryLimiter(); // memory-warning listener for the heavy-work limiter
         await migrateEncryptedFilesToPlain(); // one-time: legacy AES files -> originals
         await loadPrefs();
+        // Hydrate the persisted story build in the background so the tab and
+        // story routes render from cache without waiting for a rebuild.
+        void useStoriesStore.getState().ensureLoaded();
         // Restart any background zip imports left unfinished by a previous run.
         void resumeQueue();
         // v1.2: same for the batch upscale queue (re-queues crash orphans,
@@ -115,6 +118,10 @@ export default function RootLayout() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useVaultStore.getState().appLock) setLocked(true);
+      if (state !== 'active') {
+        // Persist any queued pref writes before Android can kill the process.
+        void flushPendingPrefs();
+      }
       if (state === 'background') {
         // The search backfill pauses at its next batch boundary unless the
         // foreground service is holding the process up — then it keeps

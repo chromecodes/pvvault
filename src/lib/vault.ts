@@ -72,9 +72,20 @@ export const vaultFilesDir = new Directory(vaultDir, 'files');
 export const vaultThumbsDir = new Directory(vaultDir, 'thumbs');
 /** Preserved 2× enhanced versions (`enhanced/<itemId>.x2.jpg`) — durable, unlike cache. */
 export const vaultEnhancedDir = new Directory(vaultDir, 'enhanced');
+/** Encoded story MP4s — durable documents dir, pruned by the encoder by size. */
+export const vaultStoryVideosDir = new Directory(vaultDir, 'story-videos');
+/** Queued import archives — durable: Android may clear the cache dir at will. */
+export const vaultQueueSrcDir = new Directory(vaultDir, 'queue-src');
 
 export function ensureVaultDirs(): void {
-  for (const dir of [vaultDir, vaultFilesDir, vaultThumbsDir, vaultEnhancedDir]) {
+  for (const dir of [
+    vaultDir,
+    vaultFilesDir,
+    vaultThumbsDir,
+    vaultEnhancedDir,
+    vaultStoryVideosDir,
+    vaultQueueSrcDir,
+  ]) {
     if (!dir.exists) {
       dir.create({ intermediates: true, idempotent: true });
     }
@@ -645,10 +656,31 @@ export async function deleteItemFiles(items: VaultItem[]): Promise<void> {
   }
 }
 
+/** Best-effort removal of transient work dirs the wipe must not leave behind. */
+function clearWorkCaches(): void {
+  try {
+    const cache = new Directory(Paths.cache);
+    if (!cache.exists) return;
+    for (const child of cache.list()) {
+      if (
+        child.name.startsWith('zip-import-') ||
+        child.name === 'zip-queue-src' ||
+        child.name === 'stories'
+      ) {
+        try {
+          child.delete();
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
 /** Nuclear option: remove every vault file + row + decrypted cache. */
 export async function wipeVault(): Promise<void> {
-  const { clearAllItems } = await import('./db');
+  const { clearAllItems, clearDerivedState } = await import('./db');
+  await clearDerivedState();
   await clearAllItems();
+  clearWorkCaches();
   if (vaultDir.exists) {
     try {
       vaultDir.delete();

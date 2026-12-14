@@ -1,9 +1,9 @@
 /**
  * Batch upscale queue integration tests (v1.2 phase 3), run against the REAL
- * openDb → migrate → v14 schema via the node:sqlite expo-sqlite adapter
+ * openDb → migrate → current schema via the node:sqlite expo-sqlite adapter
  * (search-db.test.ts pattern). Covers the locked rules:
  *
- *  - DB v14 migration creates upscale_queue + status index (v13 untouched);
+ *  - migrations create upscale_queue + status index and add the v15 cancel flag;
  *  - enqueue dedupes by (item_id, scale) and caps pending at maxPending;
  *  - eligibility: images only, pixel caps, already-done skip;
  *  - a killed app's 'running' rows re-queue on resume;
@@ -167,7 +167,7 @@ beforeEach(async () => {
   dbMod = await import('../db');
   queueMod = await import('../upscale-queue');
   coreMod = await import('../upscale-core');
-  await dbMod.getDb(); // run the migration to v14
+  await dbMod.getDb(); // run the migration to the current schema
 });
 
 afterEach(() => {
@@ -180,12 +180,12 @@ afterEach(() => {
   }
 });
 
-describe('DB v14 migration', () => {
+describe('DB migration', () => {
   it('creates upscale_queue with the locked columns and status index', async () => {
     const native = state.databases[0];
     const cols = native.prepare(`PRAGMA table_info(upscale_queue)`).all() as { name: string }[];
     const names = cols.map((c) => c.name);
-    for (const col of ['id', 'item_id', 'src_name', 'src_width', 'src_height', 'scale', 'status', 'tiles_done', 'tiles_total', 'error', 'created_at', 'updated_at']) {
+    for (const col of ['id', 'item_id', 'src_name', 'src_width', 'src_height', 'scale', 'status', 'tiles_done', 'tiles_total', 'error', 'cancel_requested', 'created_at', 'updated_at']) {
       expect(names).toContain(col);
     }
     const idx = native.prepare(`SELECT name FROM sqlite_master WHERE type='index'`).all() as { name: string }[];
@@ -194,7 +194,7 @@ describe('DB v14 migration', () => {
     const tables = native.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[];
     expect(tables.some((r) => r.name === 'search_fts')).toBe(true);
     const userVersion = (native.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-    expect(userVersion).toBe(14);
+    expect(userVersion).toBe(15);
   });
 
   it('migrates from a populated v13 without touching search rows', async () => {

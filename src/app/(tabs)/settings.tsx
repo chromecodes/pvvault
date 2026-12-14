@@ -35,7 +35,14 @@ import {
   setEnhanceSetting,
   type EnhanceSettings,
 } from '@/lib/upscale-queue';
-import { MAX_COLUMNS, MIN_COLUMNS, STORY_FPS, useVaultStore, type StoryFit } from '@/lib/store';
+import {
+  MAX_COLUMNS,
+  MIN_COLUMNS,
+  STORY_FPS,
+  useStoriesStore,
+  useVaultStore,
+  type StoryFit,
+} from '@/lib/store';
 import {
   backfillEmbeddings,
   embeddingCoverage,
@@ -257,6 +264,9 @@ export default function SettingsScreen() {
           }
         } else if (mode === 'restore' && restoreUri) {
           const n = await restoreVaultBackup(restoreUri, pass);
+          // Embeddings are not in backups, so the persisted build was cleared;
+          // drop the in-memory copy too and let the next focus do one full build.
+          useStoriesStore.getState().reset();
           bump();
           Alert.alert('Restore complete', `${n} item${n === 1 ? '' : 's'} restored.`);
         }
@@ -365,6 +375,7 @@ export default function SettingsScreen() {
                       await deleteItemFiles(all);
                       await clearAllItems();
                       await wipeVault();
+                      useStoriesStore.getState().reset();
                       ensureVaultDirs();
                       bump();
                       Alert.alert('Vault deleted', 'The vault is now empty.');
@@ -435,7 +446,7 @@ export default function SettingsScreen() {
               icon="save-outline"
               label="On disk"
               value={formatBytes(vaultBytes)}
-              sub="encrypted"
+              sub="incl. queued"
             />
           </View>
 

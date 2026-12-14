@@ -6,12 +6,19 @@ import {
   getSavedStoryOrder,
   getSavedStoryOrderByOverlap,
   getMergeRows,
+  saveStoryOrder,
+  setStoryPins,
 } from './db';
 import {
   PIN_SIMILARITY,
   orderClusterWithGroups,
   reorderWithinGroups,
 } from './story-order';
+import {
+  PENDING_CAP,
+  toCachedStory,
+  type CachedStory,
+} from './story-cache';
 import { updateKeepAlive, withKeepAlive } from './background-keepalive';
 import {
   capByMemory,
@@ -57,6 +64,13 @@ export function storyKeyOf(memberIds: string[]): string {
   const hash = QuickCrypto.createHash('sha1');
   hash.update(Buffer.from([...memberIds].sort().join(',')));
   return hash.digest('hex').slice(0, 16);
+}
+
+/** Universe digest: identical for identical sets of embedded image ids. */
+export function storyUniverseDigest(ids: string[]): string {
+  const hash = QuickCrypto.createHash('sha1');
+  hash.update(Buffer.from([...ids].sort().join(',')));
+  return hash.digest('hex');
 }
 
 class UnionFind {
@@ -106,11 +120,19 @@ export interface BuildProgress {
 const ORDER_START = 0.55;
 const ORDER_SPAN = 0.45;
 
-export async function buildStories(
+/** Full build output: UI stories plus the ids-only cache representation. */
+export interface StoryBuildResult {
+  stories: Story[];
+  cached: CachedStory[];
+  /** Embedded singles that did not reach a story (newest first, capped). */
+  pending: string[];
+}
+
+export async function buildStoriesWithCache(
   threshold: number,
   pinSimilarity: number = PIN_SIMILARITY,
   onProgress?: (p: BuildProgress) => void
-): Promise<Story[]> {
+): Promise<StoryBuildResult> {
   // Clustering thousands of vectors takes minutes with the screen off —
   // hold the foreground service for the whole build.
   return withKeepAlive('story-build', { label: 'Building stories…' }, () =>
@@ -125,7 +147,7 @@ async function buildStoriesInner(
   threshold: number,
   pinSimilarity: number = PIN_SIMILARITY,
   onProgress?: (p: BuildProgress) => void
-): Promise<Story[]> {
+): Promise<StoryBuildResult> {
   // Throttled reporter: ≥0.5% movement or a label change triggers a callback.
   let lastPct = -1;
   let lastLabel = '';
@@ -153,7 +175,7 @@ async function buildStoriesInner(
     `SELECT ${ITEM_COLS}, embedding FROM items WHERE type = 'image' AND embedding IS NOT NULL
      ORDER BY date_added DESC LIMIT ${inputCap}`
   );
-  if (loaded.length < 2) return [];
+  if (loaded.length < 2) return { stories: [], cached: [], pending: [] };
 
   const n = Math.min(loaded.length, inputCap);
   const used = loaded.slice(0, n);
@@ -161,7 +183,7 @@ async function buildStoriesInner(
   const dim = rowById.get(used[0].id)?.embedding
     ? rowById.get(used[0].id)!.embedding.byteLength / 4
     : 0;
-  if (dim === 0) return [];
+  if (dim === 0) return { stories: [], cached: [], pending: [] };
 
   // One contiguous f32 store for all vectors; `vecs` holds zero-copy views
   // into it (used by the per-cluster ordering step below). Chunked + yielding:
@@ -355,6 +377,7 @@ async function buildStoriesInner(
   }
 
   const stories: Story[] = [];
+  const cached: CachedStory[] = [];
   let index = 1;
   const storyGroups = [...groups].sort((a, b) => b.length - a.length).filter((g) => g.length >= 2);
   const orderTotal = storyGroups.reduce((s, g) => s + g.length, 0) || 1;
@@ -369,11 +392,13 @@ async function buildStoriesInner(
     // generation's pins from it (so references survive imports/deletes).
     let pins = (await getStoryPins(key)).filter(inMembers);
     let savedIds = await getSavedStoryOrder(key);
+    let adoptedFrom: string | null = null;
     if (!savedIds) {
       const match = await getSavedStoryOrderByOverlap(memberIds);
       if (match) {
         savedIds = match.ids;
         if (pins.length === 0) pins = (await getStoryPins(match.key)).filter(inMembers);
+        if (match.key !== key) adoptedFrom = match.key;
       }
     }
 
@@ -393,11 +418,31 @@ async function buildStoriesInner(
     // never broken by a reorder or a rebuild.
     const items = savedIds ? reorderWithinGroups(ordered, groupStarts, savedIds, pins) : ordered;
 
-    stories.push({ key, title: `Story ${index}`, members, items, groupStarts, pins });
+    const story: Story = { key, title: `Story ${index}`, members, items, groupStarts, pins };
+    // Membership changed, so the recovered order/pins lived under an old key.
+    // Re-key them before pruneStoryRows() deletes that generation; otherwise a
+    // later full rebuild would have no overlap row left to recover from.
+    if (adoptedFrom) {
+      await setStoryPins(key, pins);
+      await saveStoryOrder(key, items.map((i) => i.id));
+    }
+    stories.push(story);
+    cached.push(toCachedStory(story, undefined, vecs));
     index++;
     orderDone += members.length;
     report(ORDER_START + ORDER_SPAN * (orderDone / orderTotal), 'Ordering stories');
   }
   report(1, 'Ordering stories');
-  return stories;
+
+  // Singles (clusters of one) are not shown as stories but stay in the cache so
+  // a later import similar to one of them can form a story without a rebuild.
+  const inStory = new Set<string>();
+  for (const s of stories) for (const m of s.members) inStory.add(m.id);
+  const pending = used
+    .filter((i) => !inStory.has(i.id))
+    .sort((a, b) => b.date_added - a.date_added)
+    .slice(0, PENDING_CAP)
+    .map((i) => i.id);
+
+  return { stories, cached, pending };
 }

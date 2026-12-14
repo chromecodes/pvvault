@@ -1,8 +1,8 @@
 import { requireNativeModule } from 'expo';
 import QuickCrypto from 'react-native-quick-crypto';
 import { Buffer } from 'buffer';
-import { Directory, File, Paths } from 'expo-file-system';
-import { mediaFileFor } from './vault';
+import { File } from 'expo-file-system';
+import { mediaFileFor, vaultStoryVideosDir } from './vault';
 import { updateKeepAlive, withKeepAlive } from './background-keepalive';
 import { waitForMemoryHeadroom } from './memory-limiter';
 import type { Story, StoryFit } from './types';
@@ -29,7 +29,40 @@ export interface StoryVideoOpts {
   onProgress?: (p: number) => void;
 }
 
-const outDir = new Directory(Paths.cache, 'stories');
+/**
+ * Encoded shorts live in the durable documents directory, not `Paths.cache`:
+ * Android may clear the cache dir at any time, which used to force a complete
+ * re-encode after a relaunch. Size-capped pruning keeps reorders from growing
+ * the vault without bound.
+ */
+const outDir = vaultStoryVideosDir;
+const MAX_STORY_VIDEO_BYTES = 1024 * 1024 * 1024; // 1 GiB
+
+/** Deletes oldest encodes until the directory fits the cap (never `keepKey`). */
+function pruneStoryVideos(keepKey: string): void {
+  try {
+    if (!outDir.exists) return;
+    const files = outDir
+      .list()
+      .filter((e): e is File => e instanceof File && e.name.endsWith('.mp4'));
+    let total = files.reduce((n, f) => n + (f.size || 0), 0);
+    if (total <= MAX_STORY_VIDEO_BYTES) return;
+    files.sort((a, b) => (a.lastModified ?? 0) - (b.lastModified ?? 0));
+    for (const file of files) {
+      if (total <= MAX_STORY_VIDEO_BYTES) break;
+      if (file.name === `${keepKey}.mp4`) continue;
+      const size = file.size || 0;
+      try {
+        file.delete();
+        total -= size;
+      } catch {
+        // Already gone or unreadable — try the next one.
+      }
+    }
+  } catch {
+    // Pruning is best-effort; encoding must never fail because of it.
+  }
+}
 
 /** Duration each image occupies in the encoded video (seconds). */
 export function storyImageDurationSec(fps: number): number {
@@ -110,5 +143,6 @@ async function encodeStoryVideo(story: Story, capped: StoryVideoOpts, key: strin
     sub?.remove();
   }
   if (!out.exists) throw new Error('Encoder produced no file');
+  pruneStoryVideos(key);
   return out.uri;
 }

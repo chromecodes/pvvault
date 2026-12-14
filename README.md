@@ -28,6 +28,8 @@ Versioned docs live in `docs/` (v1 index: [`docs/v1.0/README.md`](./docs/v1.0/RE
   [Deployment & updates](./docs/v1.0/deployment-and-updates.md)
 - **v1.1 — in-vault search**: [plan + implementation](./docs/v1.1/PLAN.md)
 - **v1.2 — upscaling / Enhance**: [plan](./docs/v1.2/plan.md)
+- **v1.2.5 — stories build cache (patch)**: [patch issue](./docs/v1.2/1.2.5/patch_issue.md) ·
+  [patch plan](./docs/v1.2/1.2.5/patch_plan.md) · [patch fixed](./docs/v1.2/1.2.5/patch_fixed.md)
 - **Logs** — [error log](./docs/v1.2/logs/error-log.md) · [build log](./docs/v1.2/logs/build-log.md)
   (earlier captures per version under `docs/v*/logs/`)
 - [Changelog](./CHANGELOG.md)

@@ -5,6 +5,49 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-14
+
+### Fixed
+- **Stories rebuild from scratch after every app restart** — the story build was
+  only in memory, so a process restart re-clustered the whole library even when
+  nothing changed. The build (story ids, displayed order, group boundaries, pins,
+  titles, pending singles, built-video keys) is now persisted in the encrypted DB
+  as an ids-only cache (`story_build_cache`, v15) and rehydrated at boot, so the
+  Stories tab opens instantly after a relaunch.
+- **Importing a few images re-clustered the whole library** — the cache signature
+  no longer uses the volatile in-session `dataVersion`; it compares the story
+  algorithm/model, the grouping settings, and a SHA-1 digest of the embedded-image
+  ids. A small import now assigns only the new frames to their nearest story
+  (appended at the end of the matching reference group) and clusters new singles
+  among themselves. A full rebuild happens only when the threshold/pin setting,
+  algorithm or embedding model changed, the refresh button is tapped, the cache is
+  missing/corrupt, or the delta is too large (>500 images or >25% of the cache).
+- Story ids stay stable across incremental updates, merges keep the first story's
+  id, pins/manual order/titles survive restarts, and full rebuilds re-key recovered
+  pins/orders before pruning orphaned rows.
+- **Queued import archives were in the OS cache dir** — a system cache clear made
+  the queued archive disappear ("Archive missing from cache"). Archives now live in
+  the durable vault dir (`queue-src`) and are migrated once at launch; "On disk"
+  includes them.
+- **Canceling a running import/upscale job did not survive a process kill** — both
+  queue tables now persist `cancel_requested`, so a relaunch marks the job canceled
+  instead of silently resuming it.
+- **Encoded story videos and the staged "Rebuild" badge were cache/session-only** —
+  story MP4s now live in the durable vault dir (`story-videos`) with size-capped
+  pruning, and the last built video key per story is persisted in the build cache.
+- **Fire-and-forget writes could be lost on force-stop** — story order/pin changes
+  are committed to the cache payload and their pin/order rows in one transaction
+  before the UI publishes them, and preference writes are serialized in a
+  write-behind queue flushed when the app backgrounds.
+- The launch embedding sweep only bumps `dataVersion` when it actually embedded
+  images, and a vault restore/wipe clears the persisted *and* in-memory story build
+  so the next open does exactly one full build.
+
+### Tests
+- Pure reconcile/cache tests (classification, delta guard, reps, group insertion,
+  deletions, stable ids, payload parsing/pruning) plus DB v15 round-trip,
+  v14→v15 migration, queue cancel-intent and preference write-queue tests.
+
 ## [1.2.4] - 2026-12-14
 
 ### Added

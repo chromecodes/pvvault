@@ -2,6 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import { getMasterKey, randomId } from './crypto';
 import { SEARCH_META_CAP, type SearchQuery } from './search-grammar';
 import { buildSearchSql } from './search-query';
+import type { StoryCacheMeta } from './story-cache';
 import type {
   DuplicateGroup,
   DuplicateSummary,
@@ -20,7 +21,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 14;
+const DB_VERSION = 15;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -228,6 +229,25 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_upscale_queue_status ON upscale_queue(status, created_at);
+    `);
+  }
+  if (current < 15) {
+    // 1.2.5: persisted story build cache (derived, ids-only, excluded from
+    // backups) + persisted cancel intent for both queues. `cancel_requested`
+    // survives a process kill so a canceled running job cannot restart itself.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS story_build_cache (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        algo INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        threshold REAL NOT NULL,
+        pin_similarity REAL NOT NULL,
+        universe_digest TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      ALTER TABLE import_queue ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE upscale_queue ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
     `);
   }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
@@ -578,6 +598,34 @@ export async function listItemsInFolder(folderId: string, field: SortField, dir:
   );
 }
 
+/** SQLite's default host-parameter limit is ~999; stay well below it. */
+const ID_CHUNK = 500;
+
+function chunkIds(ids: readonly string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += ID_CHUNK) chunks.push(ids.slice(i, i + ID_CHUNK) as string[]);
+  return chunks;
+}
+
+/**
+ * Rehydrates rows for an id list in bounded chunks — used by the story build
+ * cache, which stores ids only. Rows are returned flat; callers index by id.
+ */
+export async function listItemsByIds(ids: readonly string[]): Promise<VaultItem[]> {
+  if (ids.length === 0) return [];
+  const db = await getDb();
+  const out: VaultItem[] = [];
+  for (const chunk of chunkIds(ids)) {
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = await db.getAllAsync<VaultItem>(
+      `SELECT ${ITEM_COLUMNS} FROM items WHERE id IN (${placeholders})`,
+      chunk
+    );
+    out.push(...rows);
+  }
+  return out;
+}
+
 export async function insertItem(item: VaultItem): Promise<void> {
   const db = await getDb();
   await db.runAsync(
@@ -664,6 +712,9 @@ export async function dumpBackupData(): Promise<VaultBackupData> {
 export async function restoreBackupData(data: VaultBackupData): Promise<number> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
+    // Embeddings are not part of a backup, so any persisted story build is
+    // stale: force exactly one full rebuild after a restore.
+    await db.runAsync('DELETE FROM story_build_cache');
     for (const f of data.folders ?? []) {
       await db.runAsync(
         'INSERT OR REPLACE INTO folders (id, name, parent_id, created_at) VALUES (?, ?, ?, ?)',
@@ -853,6 +904,41 @@ export async function getImageEmbeddings(): Promise<{ id: string; embedding: Uin
   );
 }
 
+/**
+ * Embeddings for a subset of ids, chunked for the story reconcile pass. The
+ * main `getImageEmbeddings()` loads the whole library (thousands × 5 KB);
+ * incremental checks only need the stories' reps + pending + additions.
+ */
+export async function getImageEmbeddingsByIds(
+  ids: readonly string[]
+): Promise<{ id: string; embedding: Uint8Array }[]> {
+  if (ids.length === 0) return [];
+  const db = await getDb();
+  const out: { id: string; embedding: Uint8Array }[] = [];
+  for (const chunk of chunkIds(ids)) {
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = await db.getAllAsync<{ id: string; embedding: Uint8Array }>(
+      `SELECT id, embedding FROM items
+        WHERE type = 'image' AND embedding IS NOT NULL AND id IN (${placeholders})`,
+      chunk
+    );
+    out.push(...rows);
+  }
+  return out;
+}
+
+/**
+ * Sorted ids of every embedded image — the universe digest input. Sorted here
+ * so the caller hashes a stable sequence regardless of row order.
+ */
+export async function getImageEmbeddingIds(): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: string }>(
+    "SELECT id FROM items WHERE type = 'image' AND embedding IS NOT NULL"
+  );
+  return rows.map((r) => r.id).sort();
+}
+
 export async function getImageEmbeddingCoverage(): Promise<{ embedded: number; total: number }> {
   const db = await getDb();
   const row = await db.getFirstAsync<{ total: number; embedded: number }>(
@@ -986,6 +1072,14 @@ export async function getStoryPins(key: string): Promise<string[]> {
 
 export async function setStoryPins(key: string, itemIds: string[]): Promise<void> {
   const db = await getDb();
+  await db.withTransactionAsync(() => writeStoryPins(db, key, itemIds));
+}
+
+async function writeStoryPins(
+  db: SQLite.SQLiteDatabase,
+  key: string,
+  itemIds: readonly string[]
+): Promise<void> {
   await db.runAsync('DELETE FROM story_pins WHERE key = ?', [key]);
   for (let i = 0; i < itemIds.length; i++) {
     await db.runAsync(
@@ -1052,8 +1146,154 @@ export async function getSavedStoryOrderByOverlap(
 
 export async function saveStoryOrder(key: string, ids: string[]): Promise<void> {
   const db = await getDb();
+  await writeStoryOrder(db, key, ids);
+}
+
+async function writeStoryOrder(
+  db: SQLite.SQLiteDatabase,
+  key: string,
+  ids: readonly string[]
+): Promise<void> {
   await db.runAsync(
     'INSERT INTO story_orders (key, order_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET order_json = excluded.order_json',
     [key, JSON.stringify(ids)]
   );
+}
+
+// ---------- story build cache (v1.2.5) ----------
+
+export interface StoryBuildCacheRow {
+  meta: StoryCacheMeta;
+  payloadJson: string;
+  updatedAt: number;
+}
+
+export async function getStoryBuildCache(): Promise<StoryBuildCacheRow | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{
+    algo: number;
+    model: string;
+    threshold: number;
+    pin_similarity: number;
+    universe_digest: string;
+    payload_json: string;
+    updated_at: number;
+  }>(
+    'SELECT algo, model, threshold, pin_similarity, universe_digest, payload_json, updated_at FROM story_build_cache WHERE id = 1'
+  );
+  if (!row) return null;
+  return {
+    meta: {
+      algo: row.algo,
+      model: row.model,
+      threshold: row.threshold,
+      pinSimilarity: row.pin_similarity,
+      universeDigest: row.universe_digest,
+    },
+    payloadJson: row.payload_json,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function writeStoryBuildCache(
+  db: SQLite.SQLiteDatabase,
+  meta: StoryCacheMeta,
+  payloadJson: string
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO story_build_cache
+       (id, algo, model, threshold, pin_similarity, universe_digest, payload_json, updated_at)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       algo = excluded.algo,
+       model = excluded.model,
+       threshold = excluded.threshold,
+       pin_similarity = excluded.pin_similarity,
+       universe_digest = excluded.universe_digest,
+       payload_json = excluded.payload_json,
+       updated_at = excluded.updated_at`,
+    [
+      meta.algo,
+      meta.model,
+      meta.threshold,
+      meta.pinSimilarity,
+      meta.universeDigest,
+      payloadJson,
+      Date.now(),
+    ]
+  );
+}
+
+export async function setStoryBuildCache(meta: StoryCacheMeta, payloadJson: string): Promise<void> {
+  const db = await getDb();
+  await writeStoryBuildCache(db, meta, payloadJson);
+}
+
+export interface StoryCacheWrite {
+  meta: StoryCacheMeta;
+  payloadJson: string;
+  /** Pins/orders touched by the same mutation, written atomically with the cache. */
+  pins?: { key: string; ids: string[] }[];
+  orders?: { key: string; ids: string[] }[];
+  /** Story keys that disappeared; their pin/order rows are deleted atomically. */
+  deleteKeys?: string[];
+}
+
+/** Persists the payload and any touched pin/order rows in one transaction. */
+export async function saveStoryBuildCache(write: StoryCacheWrite): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    for (const key of write.deleteKeys ?? []) {
+      await db.runAsync('DELETE FROM story_pins WHERE key = ?', [key]);
+      await db.runAsync('DELETE FROM story_orders WHERE key = ?', [key]);
+    }
+    for (const p of write.pins ?? []) await writeStoryPins(db, p.key, p.ids);
+    for (const o of write.orders ?? []) await writeStoryOrder(db, o.key, o.ids);
+    await writeStoryBuildCache(db, write.meta, write.payloadJson);
+  });
+}
+
+export async function clearStoryBuildCache(): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM story_build_cache');
+}
+
+/**
+ * Deletes pin/order rows whose story key is not in `validKeys` — done after a
+ * successful full rebuild so stable-id drift cannot leak rows forever.
+ */
+export async function pruneStoryRows(validKeys: readonly string[]): Promise<number> {
+  const db = await getDb();
+  const valid = new Set(validKeys);
+  const [pinKeys, orderKeys] = await Promise.all([
+    db.getAllAsync<{ key: string }>('SELECT DISTINCT key FROM story_pins'),
+    db.getAllAsync<{ key: string }>('SELECT key FROM story_orders'),
+  ]);
+  const orphanPins = pinKeys.map((r) => r.key).filter((k) => !valid.has(k));
+  const orphanOrders = orderKeys.map((r) => r.key).filter((k) => !valid.has(k));
+  if (orphanPins.length === 0 && orphanOrders.length === 0) return 0;
+  await db.withTransactionAsync(async () => {
+    for (const key of orphanPins) {
+      await db.runAsync('DELETE FROM story_pins WHERE key = ?', [key]);
+    }
+    for (const key of orphanOrders) {
+      await db.runAsync('DELETE FROM story_orders WHERE key = ?', [key]);
+    }
+  });
+  return orphanPins.length + orphanOrders.length;
+}
+
+/**
+ * Clears derived rows that must not outlive the media they describe: the story
+ * cache and both queue tables. Vault wipe calls this before deleting files so a
+ * relaunch cannot resurrect queue jobs whose archives are gone.
+ */
+export async function clearDerivedState(): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM story_build_cache');
+    await db.runAsync('DELETE FROM import_queue');
+    await db.runAsync('DELETE FROM import_queue_entries');
+    await db.runAsync('DELETE FROM upscale_queue');
+  });
 }

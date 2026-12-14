@@ -22,6 +22,7 @@ export default function StoriesScreen() {
   const storyPinSimilarity = useVaultStore((s) => s.storyPinSimilarity);
   const stories = useStoriesStore((s) => s.stories);
   const building = useStoriesStore((s) => s.building);
+  const hydrated = useStoriesStore((s) => s.hydrated);
   const buildProgress = useStoriesStore((s) => s.buildProgress);
   const rebuild = useStoriesStore((s) => s.rebuild);
   const [exportStory, setExportStory] = useState<Story | null>(null);
@@ -86,11 +87,13 @@ export default function StoriesScreen() {
       <ScreenHeader
         title="Stories"
         subtitle={
-          building
-            ? `Grouping by similarity…${
-                buildProgress ? ` ${Math.round(buildProgress.pct * 100)}%` : ''
-              }`
-            : `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · grouped by similarity`
+          !hydrated
+            ? 'Loading stories…'
+            : building
+              ? `Grouping by similarity…${
+                  buildProgress ? ` ${Math.round(buildProgress.pct * 100)}%` : ''
+                }`
+              : `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · grouped by similarity`
         }
         actions={
           <HeaderIconButton
@@ -112,7 +115,7 @@ export default function StoriesScreen() {
         )}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          building ? (
+          !hydrated || building ? (
             <View>
               <StoriesSkeleton />
               {buildProgress ? (
@@ -154,7 +157,7 @@ export default function StoriesScreen() {
               <Text style={styles.emptyTitle}>No stories yet</Text>
               <Text style={styles.emptyText}>
                 Import more images — visually related shots (same place, subject, or style) are
-                grouped into stories automatically. Stories cluster the 1000 most recent images.
+                grouped into stories automatically. Stories cluster every indexed image.
                 Adjust grouping in Settings → Stories.
               </Text>
             </View>

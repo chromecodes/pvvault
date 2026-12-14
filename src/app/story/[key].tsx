@@ -9,7 +9,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { goBack } from '@/lib/nav';
 import { useStoriesStore, useVaultStore } from '@/lib/store';
 import { buildStoryVideo, storyImageDurationSec, storyVideoKey } from '@/lib/encoder';
-import { getImageEmbeddings, saveStoryOrder, setStoryPins } from '@/lib/db';
+import { getImageEmbeddings } from '@/lib/db';
 import { orderClusterWithGroups, reorderWithinGroups } from '@/lib/stories';
 import { mergeStories } from '@/lib/story-merge';
 import { colors, spacing, createThemedStyles} from '@/lib/theme';
@@ -89,6 +89,9 @@ export default function StoryScreen() {
   const { key } = useLocalSearchParams<{ key: string }>();
   const stories = useStoriesStore((s) => s.stories);
   const building = useStoriesStore((s) => s.building);
+  const builtVideoKeys = useStoriesStore((s) => s.builtVideoKeys);
+  const setBuiltVideoKey = useStoriesStore((s) => s.setBuiltVideoKey);
+  const commitStories = useStoriesStore((s) => s.commitStories);
   const fps = useVaultStore((s) => s.storyFps);
   const fit = useVaultStore((s) => s.storyFit);
   const pinSim = useVaultStore((s) => s.storyPinSimilarity);
@@ -105,13 +108,18 @@ export default function StoryScreen() {
   const [paused, setPaused] = useState(false);
   const [loop, setLoop] = useState(true);
   const [buildTick, setBuildTick] = useState(0);
-  const [builtKeys, setBuiltKeys] = useState<Record<string, string>>({});
   const [exportOpen, setExportOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   /** true while a reference change is being re-computed (embeddings + order) */
   const [pinBusy, setPinBusy] = useState(false);
   const pinBusyRef = useRef(false);
   const playersRef = useRef(new Map<string, VideoPlayer>());
+
+  // Deep link safety: the tab may never have been opened, but the player needs
+  // the persisted build (boot preloads it too; this is idempotent).
+  useEffect(() => {
+    void useStoriesStore.getState().ensureLoaded();
+  }, []);
 
   // Embeddings may have been added/removed with the vault — drop the cache.
   useEffect(() => {
@@ -170,20 +178,23 @@ export default function StoryScreen() {
         items.map((i) => i.id),
         story.pins
       );
-      void saveStoryOrder(storyKey, constrained.map((i) => i.id));
-      useStoriesStore.setState({
-        stories: useStoriesStore.getState().stories.map((s) =>
-          s.key === storyKey ? { ...s, items: constrained } : s
-        ),
-      });
+      const next = useStoriesStore.getState().stories.map((s) =>
+        s.key === storyKey ? { ...s, items: constrained } : s
+      );
+      void commitStories(next, {
+        orders: [{ key: storyKey, ids: constrained.map((i) => i.id) }],
+      }).catch((e) => console.warn('story reorder persist failed', e));
       resetPlayhead();
     },
-    [resetPlayhead]
+    [commitStories, resetPlayhead]
   );
 
-  const handleBuilt = useCallback((storyKey: string, videoKey: string) => {
-    setBuiltKeys((m) => ({ ...m, [storyKey]: videoKey }));
-  }, []);
+  const handleBuilt = useCallback(
+    (storyKey: string, videoKey: string) => {
+      void setBuiltVideoKey(storyKey, videoKey);
+    },
+    [setBuiltVideoKey]
+  );
 
   const handleTogglePause = useCallback(() => setPaused((p) => !p), []);
   const handleExport = useCallback(() => setExportOpen(true), []);
@@ -194,11 +205,29 @@ export default function StoryScreen() {
     async (other: Story) => {
       if (!activeStory) return;
       const vecs = await loadEmbeddingVectors();
-      await mergeStories(activeStory, other, vecs, pinSim);
+      const merged = await mergeStories(activeStory, other, vecs, pinSim);
+      const mergedStory: Story = {
+        key: merged.key,
+        title: activeStory.title,
+        members: merged.members,
+        items: merged.items,
+        groupStarts: merged.groupStarts,
+        pins: merged.pins,
+      };
+      const next = useStoriesStore
+        .getState()
+        .stories.filter((s) => s.key !== other.key)
+        .map((s) => (s.key === activeStory.key ? mergedStory : s));
+      await commitStories(next, {
+        vectors: vecs,
+        pins: [{ key: merged.key, ids: merged.pins }],
+        orders: [{ key: merged.key, ids: merged.items.map((i) => i.id) }],
+        deleteKeys: [other.key],
+      });
       bump();
       goBack('/stories');
     },
-    [activeStory, pinSim, bump]
+    [activeStory, pinSim, bump, commitStories]
   );
 
   const seek = (t: number) => {
@@ -225,8 +254,9 @@ export default function StoryScreen() {
   // staged changes? (video key differs from the built one)
   const needsRebuild =
     !!activeStory &&
-    !!builtKeys[activeStory.key] &&
-    storyVideoKey(activeStory, { fps, fit, width: 1080, height: 1920 }) !== builtKeys[activeStory.key];
+    !!builtVideoKeys[activeStory.key] &&
+    storyVideoKey(activeStory, { fps, fit, width: 1080, height: 1920 }) !==
+      builtVideoKeys[activeStory.key];
 
   // While the preview is stale the video still plays the old order, so the
   // timeline highlight and tap-to-seek would point at the wrong frame — hide /
@@ -246,7 +276,6 @@ export default function StoryScreen() {
       setPinBusy(true);
       void (async () => {
         try {
-          await setStoryPins(story.key, nextPins);
           const vecs = await loadEmbeddingVectors();
           const members = story.members ?? story.items;
           const { items, groupStarts } = await orderClusterWithGroups(
@@ -255,12 +284,14 @@ export default function StoryScreen() {
             nextPins,
             pinSim
           );
-          void saveStoryOrder(story.key, items.map((i) => i.id));
           const updated: Story = { ...story, pins: nextPins, items, groupStarts };
-          useStoriesStore.setState({
-            stories: useStoriesStore.getState().stories.map((s) =>
-              s.key === story.key ? updated : s
-            ),
+          const next = useStoriesStore
+            .getState()
+            .stories.map((s) => (s.key === story.key ? updated : s));
+          await commitStories(next, {
+            vectors: vecs,
+            pins: [{ key: story.key, ids: nextPins }],
+            orders: [{ key: story.key, ids: items.map((i) => i.id) }],
           });
           resetPlayhead();
         } catch (e) {
@@ -271,7 +302,7 @@ export default function StoryScreen() {
         }
       })();
     },
-    [activeStory, pinSim, resetPlayhead]
+    [activeStory, pinSim, resetPlayhead, commitStories]
   );
 
   const handlePinToggle = useCallback(

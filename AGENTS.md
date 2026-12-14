@@ -40,6 +40,38 @@ Docs: https://docs.expo.dev/eas/index.md
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
 
+## Docs & patch-version workflow (mandatory)
+
+Every change is a **patch** unless the admin explicitly instructs otherwise.
+Never create a major/feature docs folder (`docs/v2.0/`, `docs/v1.3/`, …) on your
+own — that requires an explicit admin instruction.
+
+Before starting work:
+
+1. Read `expo.version` from `app.json` to know the current minor line
+   (`docs/v<major>.<minor>/`).
+2. List its patch folders (`docs/v<major>.<minor>/<X.Y.Z>/`) in semver order and
+   take the highest.
+3. If it contains `patch_fixed.md`, that patch is **closed** — start the next
+   increment: create `docs/v<major>.<minor>/<next-patch>/` (highest patch + 1)
+   and do the work there. If `patch_fixed.md` is absent, that patch is **open** —
+   continue in its folder; do not create a new one.
+4. Use the three standard file names in every patch folder — never ad-hoc names:
+   - `patch_issue.md` — the issue: expected vs actual, reproduction, root causes
+     and every defect found for this patch;
+   - `patch_plan.md` — the plan: scope, design, phases, tests and acceptance
+     criteria;
+   - `patch_fixed.md` — the fix record: written/updated only when fixes are
+     applied, verified and released.
+   Update the issue and plan when scope changes.
+5. Write `patch_fixed.md` only after the patch is implemented, verified
+   (`npx tsc --noEmit`, `npx expo lint`, `npx vitest run`, plus device QA where
+   relevant) and released. It must state the version and `versionCode`, what was
+   fixed, the verification evidence and the release date. Its presence closes the
+   folder; the next agent starts the following patch increment.
+
+Full layout and examples: [`docs/README.md`](./docs/README.md).
+
 ## Release Build & Deployment (Self-Hosted Android APK)
 
 PVVault ships signed release APKs locally via Gradle and distributes them over Tailscale HTTPS (`https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json`), rather than EAS cloud builds or Google Play. Full blueprint and server details: `docs/v1.0/deployment-and-updates.md`.

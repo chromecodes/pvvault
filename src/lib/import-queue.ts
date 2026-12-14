@@ -3,7 +3,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { randomId } from './crypto';
 import { getDb } from './db';
 import { backfillEmbeddings, embeddingCoverage } from './embeddings';
-import { ImportAbortedError, importZip, isZipFile } from './vault';
+import { ImportAbortedError, importZip, isZipFile, vaultQueueSrcDir } from './vault';
 import { autoEnqueueAfterEmbeddings, registerHeavyPhaseSignals } from './upscale-queue';
 import { useVaultStore } from './store';
 import { diag } from './diag-log';
@@ -14,6 +14,7 @@ import {
   updateKeepAlive,
 } from './background-keepalive';
 import { waitForMemoryHeadroom } from './memory-limiter';
+import { applyLaunchQueueRecovery } from './queue-launch';
 import type { ImportProgress } from './types';
 
 /**
@@ -76,6 +77,8 @@ interface QueueRow {
   skipped: number;
   failed: number;
   error: string | null;
+  /** Persisted user cancel intent (kills between request and status update). */
+  cancel_requested: number;
   created_at: number;
   updated_at: number;
 }
@@ -103,8 +106,45 @@ export const useImportQueueStore = create<ImportQueueState>((set) => ({
 
 // ---------- storage helpers ----------
 
-/** Cached copies of the picked archives (durable across restarts, unlike SAF URIs). */
-const QUEUE_SRC_DIR = new Directory(Paths.cache, 'zip-queue-src');
+/**
+ * Durable copies of the picked archives. This used to live in `Paths.cache`,
+ * which Android may clear at any time (the queued job then lost its source).
+ */
+const QUEUE_SRC_DIR = vaultQueueSrcDir;
+/** Pre-1.2.5 location; migrated once at launch. */
+const LEGACY_QUEUE_SRC_DIR = new Directory(Paths.cache, 'zip-queue-src');
+
+function ensureQueueSrcDir(): void {
+  if (!QUEUE_SRC_DIR.exists) {
+    QUEUE_SRC_DIR.create({ intermediates: true, idempotent: true });
+  }
+}
+
+/**
+ * One-time move of queue archives out of the OS cache dir. Copies first, then
+ * deletes the legacy file; a destination that already exists wins.
+ */
+async function migrateQueueSources(): Promise<void> {
+  ensureQueueSrcDir();
+  if (!LEGACY_QUEUE_SRC_DIR.exists) return;
+  try {
+    for (const child of LEGACY_QUEUE_SRC_DIR.list()) {
+      if (!(child instanceof File)) continue;
+      const dest = new File(QUEUE_SRC_DIR, child.name);
+      try {
+        // copy() is async: awaiting is what guarantees the archive is in the
+        // durable dir before the pump starts (and before the legacy copy goes).
+        if (!dest.exists) await child.copy(dest);
+        if (dest.exists) child.delete();
+      } catch (e) {
+        console.warn('queue archive migration skipped', child.name, e);
+      }
+    }
+    if (LEGACY_QUEUE_SRC_DIR.list().length === 0) LEGACY_QUEUE_SRC_DIR.delete();
+  } catch (e) {
+    console.warn('queue archive migration failed', e);
+  }
+}
 
 function rowToJob(r: QueueRow): QueueJob {
   return {
@@ -145,6 +185,7 @@ async function patchJob(id: string, patch: Partial<QueueRow>): Promise<void> {
        skipped = COALESCE(?, skipped),
        failed = COALESCE(?, failed),
        error = ?,
+       cancel_requested = COALESCE(?, cancel_requested),
        updated_at = ?
      WHERE id = ?`,
     [
@@ -154,6 +195,7 @@ async function patchJob(id: string, patch: Partial<QueueRow>): Promise<void> {
       patch.skipped ?? null,
       patch.failed ?? null,
       patch.error ?? null, // error is nullable-and-clearable on purpose
+      patch.cancel_requested ?? null,
       Date.now(),
       id,
     ]
@@ -191,9 +233,7 @@ function sleep(ms: number): Promise<void> {
  */
 export async function enqueueZipFiles(files: File[], folderId: string | null): Promise<number> {
   if (files.length === 0) return 0;
-  if (!QUEUE_SRC_DIR.exists) {
-    QUEUE_SRC_DIR.create({ intermediates: true, idempotent: true });
-  }
+  ensureQueueSrcDir();
 
   const db = await getDb();
   const now = Date.now();
@@ -206,7 +246,8 @@ export async function enqueueZipFiles(files: File[], folderId: string | null): P
       const dest = new File(QUEUE_SRC_DIR, srcName);
       if (dest.exists) dest.delete();
       // Durable copy: SAF content URIs lose read permission after restart.
-      new File(picked.uri).copy(dest);
+      // Await the copy so the row is never inserted before the bytes land.
+      await new File(picked.uri).copy(dest);
       await db.runAsync(
         `INSERT INTO import_queue (id, name, src_name, size_bytes, folder_id, status, imported, skipped, failed, error, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, 0, NULL, ?, ?)`,
@@ -234,10 +275,13 @@ export async function cancelJob(id: string): Promise<void> {
   const job = await getJob(id);
   if (!job) return;
   if (job.status === 'queued') {
-    await patchJob(id, { status: 'canceled', error: null });
+    await patchJob(id, { status: 'canceled', error: null, cancel_requested: 0 });
     deleteCachedZip(job.src_name);
   } else if (job.status === 'running') {
     cancelRequested.add(id);
+    // Persist the intent: a kill before the next abort boundary must not leave
+    // a plain 'running' row that relaunch would silently resume.
+    await patchJob(id, { cancel_requested: 1 });
   }
   await useImportQueueStore.getState().refresh();
 }
@@ -281,10 +325,9 @@ async function runPump(): Promise<void> {
     const db = await getDb();
     while (pumpWake) {
       pumpWake = false;
-      // Any 'running' row at pump start belongs to a dead process — requeue it.
-      await db.runAsync(`UPDATE import_queue SET status = 'queued', updated_at = ? WHERE status = 'running'`, [
-        Date.now(),
-      ]);
+      // Any 'running' row at pump start belongs to a dead process. A persisted
+      // cancel intent wins: it is marked canceled instead of restarted.
+      await applyLaunchQueueRecovery(db, 'import_queue');
       await useImportQueueStore.getState().refresh();
 
       for (;;) {
@@ -298,7 +341,7 @@ async function runPump(): Promise<void> {
           // processJob handles its own errors; this is a last-resort guard so
           // one broken job can never kill the pump loop.
           console.warn('queue job crashed', row.name, e);
-          await patchJob(row.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) });
+          await patchJob(row.id, { status: 'failed', error: e instanceof Error ? e.message : String(e), cancel_requested: 0 });
           cancelRequested.delete(row.id);
         }
         await useImportQueueStore.getState().refresh();
@@ -328,21 +371,32 @@ async function processJob(row: QueueRow): Promise<void> {
   const db = await getDb();
 
   // If the user already canceled this job while it was waiting, drop it now.
-  if (cancelRequested.has(row.id)) {
+  if (cancelRequested.has(row.id) || row.cancel_requested === 1) {
     cancelRequested.delete(row.id);
-    await patchJob(row.id, { status: 'canceled', error: null });
+    await patchJob(row.id, { status: 'canceled', error: null, cancel_requested: 0 });
     deleteCachedZip(row.src_name);
     return;
   }
 
-  await patchJob(row.id, { status: 'running', imported: 0, skipped: 0, failed: 0, error: null });
+  await patchJob(row.id, {
+    status: 'running',
+    imported: 0,
+    skipped: 0,
+    failed: 0,
+    error: null,
+    cancel_requested: 0,
+  });
   diag.info('queue', `job start: ${row.name}`, { jobId: row.id, sizeBytes: row.size_bytes });
   setLive({ jobId: row.id, jobName: row.name, done: 0, total: 0, currentFile: null, phase: 'extract' });
   await useImportQueueStore.getState().refresh();
 
   const zipFile = new File(QUEUE_SRC_DIR, row.src_name);
   if (!zipFile.exists) {
-    await patchJob(row.id, { status: 'failed', error: 'Archive missing from cache' });
+    await patchJob(row.id, {
+      status: 'failed',
+      error: 'Archive missing from app storage — add the zip again',
+      cancel_requested: 0,
+    });
     deleteStagingDir(row.id);
     return;
   }
@@ -404,7 +458,7 @@ async function processJob(row: QueueRow): Promise<void> {
 
     if (cancelRequested.has(row.id)) {
       cancelRequested.delete(row.id);
-      await patchJob(row.id, { status: 'canceled', error: null });
+      await patchJob(row.id, { status: 'canceled', error: null, cancel_requested: 0 });
       diag.info('queue', `job canceled: ${row.name}`, { jobId: row.id });
     } else {
       await patchJob(row.id, {
@@ -413,6 +467,7 @@ async function processJob(row: QueueRow): Promise<void> {
         skipped: summary.skipped,
         failed: summary.failed,
         error: null,
+        cancel_requested: 0,
       });
       diag.info('queue', `job done: ${row.name}`, {
         jobId: row.id,
@@ -424,7 +479,7 @@ async function processJob(row: QueueRow): Promise<void> {
   } catch (e) {
     if (e instanceof ImportAbortedError || cancelRequested.has(row.id)) {
       cancelRequested.delete(row.id);
-      await patchJob(row.id, { status: 'canceled', error: null });
+      await patchJob(row.id, { status: 'canceled', error: null, cancel_requested: 0 });
       diag.info('queue', `job canceled (abort): ${row.name}`, { jobId: row.id });
     } else {
       console.warn('zip import failed', row.name, e);
@@ -432,7 +487,7 @@ async function processJob(row: QueueRow): Promise<void> {
         jobId: row.id,
         error: e instanceof Error ? e.message : String(e),
       });
-      await patchJob(row.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) });
+      await patchJob(row.id, { status: 'failed', error: e instanceof Error ? e.message : String(e), cancel_requested: 0 });
     }
   } finally {
     deleteStagingDir(row.id);
@@ -472,12 +527,14 @@ export async function runEmbeddingSweep(): Promise<void> {
   diag.info('queue', 'indexing sweep start');
   setLive({ jobId: '', jobName: 'All archives', done: 0, total: 0, currentFile: null, phase: 'embed' });
   let embeddedIds: string[] = [];
+  let embeddedBefore = 0;
   try {
     const db = await getDb();
     const missing = await db.getAllAsync<{ id: string }>(
       `SELECT id FROM items WHERE type = 'image' AND embedding IS NULL`
     );
     embeddedIds = missing.map((r) => r.id);
+    embeddedBefore = (await embeddingCoverage()).embedded;
     for (let attempt = 0; attempt < 3; attempt++) {
       await backfillEmbeddings((p) => {
         setLive({ jobId: '', jobName: 'All archives', done: p.done, total: p.total, currentFile: null, phase: 'embed' });
@@ -497,7 +554,13 @@ export async function runEmbeddingSweep(): Promise<void> {
     sweepRunning = false;
   }
   setLive(null);
-  useVaultStore.getState().bump();
+  // Only a sweep that actually embedded something changes the story universe;
+  // a launch sweep over an already-indexed vault must not invalidate caches.
+  let embeddedAfter = embeddedBefore;
+  try {
+    embeddedAfter = (await embeddingCoverage()).embedded;
+  } catch {}
+  if (embeddedAfter > embeddedBefore) useVaultStore.getState().bump();
   // v1.2: auto-enqueue small images after their embedding pass (default OFF;
   // never overlaps the enhance runner — the ladder gates on this sweep).
   void autoEnqueueAfterEmbeddings(embeddedIds).catch(() => {});
@@ -523,6 +586,11 @@ export async function resumeQueue(): Promise<void> {
   if (resumed) return;
   resumed = true;
   try {
+    // Archives used to live under Paths.cache; move them before any job runs.
+    await migrateQueueSources();
+    const db = await getDb();
+    // Persisted cancel intent beats crash-resume; plain crash orphans requeue.
+    await applyLaunchQueueRecovery(db, 'import_queue');
     await cleanupOrphans();
     await useImportQueueStore.getState().refresh();
     if (useImportQueueStore.getState().active) kickPump();

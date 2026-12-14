@@ -23,6 +23,7 @@ import {
   updateKeepAlive,
 } from './background-keepalive';
 import { isMemoryPressured } from './memory-limiter';
+import { applyLaunchQueueRecovery } from './queue-launch';
 import { useVaultStore } from './store';
 import type { VaultItem } from './types';
 
@@ -78,6 +79,8 @@ interface UpscaleQueueRow {
   tiles_done: number;
   tiles_total: number;
   error: string | null;
+  /** Persisted user cancel intent (kills between request and status update). */
+  cancel_requested: number;
   created_at: number;
   updated_at: number;
 }
@@ -197,6 +200,7 @@ async function patchJob(id: string, patch: Partial<UpscaleQueueRow>): Promise<vo
        tiles_done = COALESCE(?, tiles_done),
        tiles_total = COALESCE(?, tiles_total),
        error = ?,
+       cancel_requested = COALESCE(?, cancel_requested),
        updated_at = ?
      WHERE id = ?`,
     [
@@ -204,6 +208,7 @@ async function patchJob(id: string, patch: Partial<UpscaleQueueRow>): Promise<vo
       patch.tiles_done ?? null,
       patch.tiles_total ?? null,
       patch.error ?? null, // nullable-and-clearable on purpose
+      patch.cancel_requested ?? null,
       Date.now(),
       id,
     ]
@@ -302,18 +307,29 @@ export async function cancelJob(id: string): Promise<void> {
   const row = await db.getFirstAsync<UpscaleQueueRow>('SELECT * FROM upscale_queue WHERE id = ?', [id]);
   if (!row) return;
   if (row.status === 'queued') {
-    await patchJob(id, { status: 'canceled', error: null });
+    await patchJob(id, { status: 'canceled', error: null, cancel_requested: 0 });
   } else if (row.status === 'running') {
     cancelRequested.add(id);
+    // Prevent a force-stop mid-abort from requeueing the job on next launch.
+    await patchJob(id, { cancel_requested: 1 });
   }
   await useUpscaleQueueStore.getState().refresh();
 }
 
 export async function cancelAllJobs(): Promise<void> {
   const db = await getDb();
-  await db.runAsync(`UPDATE upscale_queue SET status = 'canceled', error = NULL, updated_at = ? WHERE status = 'queued'`, [Date.now()]);
+  await db.runAsync(
+    `UPDATE upscale_queue SET status = 'canceled', error = NULL, cancel_requested = 0, updated_at = ? WHERE status = 'queued'`,
+    [Date.now()]
+  );
   const running = await db.getAllAsync<{ id: string }>(`SELECT id FROM upscale_queue WHERE status = 'running'`);
   for (const r of running) cancelRequested.add(r.id);
+  if (running.length > 0) {
+    await db.runAsync(
+      `UPDATE upscale_queue SET cancel_requested = 1, updated_at = ? WHERE status = 'running'`,
+      [Date.now()]
+    );
+  }
   await useUpscaleQueueStore.getState().refresh();
 }
 
@@ -321,7 +337,7 @@ export async function cancelAllJobs(): Promise<void> {
 export async function requeueCanceled(): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    `UPDATE upscale_queue SET status = 'queued', error = NULL, updated_at = ? WHERE status IN ('canceled','failed')`,
+    `UPDATE upscale_queue SET status = 'queued', error = NULL, cancel_requested = 0, updated_at = ? WHERE status IN ('canceled','failed')`,
     [Date.now()]
   );
   await useUpscaleQueueStore.getState().refresh();
@@ -408,8 +424,9 @@ async function runRunner(): Promise<void> {
     const db = await getDb();
     while (wake) {
       wake = false;
-      // Any 'running' row at runner start belongs to a dead process — requeue.
-      await db.runAsync(`UPDATE upscale_queue SET status = 'queued', updated_at = ? WHERE status = 'running'`, [Date.now()]);
+      // Any 'running' row at runner start belongs to a dead process. A
+      // persisted cancel intent wins over requeueing the job.
+      await applyLaunchQueueRecovery(db, 'upscale_queue');
       await useUpscaleQueueStore.getState().refresh();
 
       for (;;) {
@@ -447,7 +464,7 @@ async function runRunner(): Promise<void> {
           await processJob(row);
         } catch (e) {
           console.warn('upscale job crashed', row.src_name, e);
-          await patchJob(row.id, { status: 'failed', error: e instanceof Error ? e.message : String(e) });
+          await patchJob(row.id, { status: 'failed', error: e instanceof Error ? e.message : String(e), cancel_requested: 0 });
           cancelRequested.delete(row.id);
         }
         await useUpscaleQueueStore.getState().refresh();
@@ -469,9 +486,9 @@ function setLive(live: UpscaleQueueLive | null): void {
 async function processJob(row: UpscaleQueueRow): Promise<void> {
   const db = await getDb();
 
-  if (cancelRequested.has(row.id)) {
+  if (cancelRequested.has(row.id) || row.cancel_requested === 1) {
     cancelRequested.delete(row.id);
-    await patchJob(row.id, { status: 'canceled', error: null });
+    await patchJob(row.id, { status: 'canceled', error: null, cancel_requested: 0 });
     return;
   }
 
@@ -489,7 +506,7 @@ async function processJob(row: UpscaleQueueRow): Promise<void> {
 
   // Output already exists (finished before a crash, or enhanced interactively) → skip.
   if (upscaledOutputExists(row.item_id)) {
-    await patchJob(row.id, { status: 'done', error: null, tiles_done: row.tiles_total, tiles_total: row.tiles_total });
+    await patchJob(row.id, { status: 'done', error: null, cancel_requested: 0, tiles_done: row.tiles_total, tiles_total: row.tiles_total });
     diag.info('upscale-queue', 'job skipped (output exists)', { jobId: row.id });
     return;
   }
@@ -499,11 +516,11 @@ async function processJob(row: UpscaleQueueRow): Promise<void> {
   const vault = await import('./vault');
   const media = vault.mediaFileFor({ id: row.item_id, file_path: item.file_path } as VaultItem);
   if (!media.exists) {
-    await patchJob(row.id, { status: 'failed', error: 'Source file missing' });
+    await patchJob(row.id, { status: 'failed', error: 'Source file missing', cancel_requested: 0 });
     return;
   }
 
-  await patchJob(row.id, { status: 'running', error: null });
+  await patchJob(row.id, { status: 'running', error: null, cancel_requested: 0 });
   diag.info('upscale-queue', `job start: ${row.src_name}`, { jobId: row.id });
   setLive({ jobId: row.id, itemId: row.item_id, tilesDone: 0, tilesTotal: 0 });
   await useUpscaleQueueStore.getState().refresh();
@@ -550,24 +567,24 @@ async function processJob(row: UpscaleQueueRow): Promise<void> {
     });
     if (cancelRequested.has(row.id)) {
       cancelRequested.delete(row.id);
-      await patchJob(row.id, { status: 'canceled', error: null });
+      await patchJob(row.id, { status: 'canceled', error: null, cancel_requested: 0 });
       diag.info('upscale-queue', `job canceled: ${row.src_name}`, { jobId: row.id });
     } else {
-      await patchJob(row.id, { status: 'done', error: null });
+      await patchJob(row.id, { status: 'done', error: null, cancel_requested: 0 });
       diag.info('upscale-queue', `job done: ${row.src_name}`, { jobId: row.id });
     }
   } catch (e) {
     if (e instanceof UpscaleAbortedError || cancelRequested.has(row.id)) {
       cancelRequested.delete(row.id);
-      await patchJob(row.id, { status: 'canceled', error: null });
+      await patchJob(row.id, { status: 'canceled', error: null, cancel_requested: 0 });
       diag.info('upscale-queue', `job canceled (abort): ${row.src_name}`, { jobId: row.id });
     } else if (e instanceof UpscaleTooLargeError) {
-      await patchJob(row.id, { status: 'failed', error: e.message });
+      await patchJob(row.id, { status: 'failed', error: e.message, cancel_requested: 0 });
       diag.warn('upscale-queue', `job refused: ${row.src_name}`, { jobId: row.id, kind: e.kind });
     } else {
       const msg = e instanceof Error ? e.message : String(e);
       diag.error('upscale-queue', `job failed: ${row.src_name}`, { jobId: row.id, error: msg });
-      await patchJob(row.id, { status: 'failed', error: msg });
+      await patchJob(row.id, { status: 'failed', error: msg, cancel_requested: 0 });
     }
   } finally {
     cancelRequested.delete(row.id);
@@ -625,7 +642,8 @@ export async function resumeUpscaleQueue(): Promise<void> {
   resumed = true;
   try {
     const db = await getDb();
-    await db.runAsync(`UPDATE upscale_queue SET status = 'queued', updated_at = ? WHERE status = 'running'`, [Date.now()]);
+    // A cancel requested before the kill wins; plain crash orphans requeue.
+    await applyLaunchQueueRecovery(db, 'upscale_queue');
     await cleanupOrphans();
     await useUpscaleQueueStore.getState().refresh();
     if (useUpscaleQueueStore.getState().active) kickRunner();
