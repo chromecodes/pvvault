@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, BackHandler, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import PagerView from 'react-native-pager-view';
 import Animated, {
   useAnimatedStyle,
@@ -161,7 +162,11 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
 
   return (
     <Modal visible animationType="fade" statusBarTranslucent onRequestClose={onClose}>
-      <View style={styles.root}>
+      {/* Android modals live in a separate native window outside the app-level
+        * GestureHandlerRootView. Without a root view inside the modal, RNGH
+        * never attaches the viewer's pinch/pan/tap handlers (zoom was silently
+        * dead). Keep this as the modal's direct child. */}
+      <GestureHandlerRootView style={styles.root}>
         {/* dimmable backdrop */}
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: '#000' }, bgStyle]} />
 
@@ -340,7 +345,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
           />
         )}
 
-      </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }

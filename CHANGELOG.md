@@ -5,6 +5,19 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-14
+
+### Fixed
+- **Image pinch-zoom, double-tap zoom, pan and tap-to-toggle-chrome did nothing
+  in the full-screen viewer** — the viewer renders inside a React Native `Modal`,
+  which on Android is a separate native window outside the app-level
+  `GestureHandlerRootView`, so `react-native-gesture-handler` never attached the
+  viewer's gesture handlers (pinch, double-tap, pan, swipe-down-dismiss, tap).
+  The modal content is now wrapped in its own `GestureHandlerRootView`, the
+  documented requirement for gestures inside modals. Video pinch-zoom in the same
+  viewer is fixed by the same change. Horizontal page swiping is unaffected
+  (native `PagerView`).
+
 ## [1.2.5] - 2026-12-14
 
 ### Fixed
