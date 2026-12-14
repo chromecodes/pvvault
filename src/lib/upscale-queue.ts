@@ -16,6 +16,13 @@ import {
 } from './upscale-core';
 import { upscaleImage, upscaledOutputExists, UPSCALED_DIR } from './upscale';
 import { readThermal } from './thermal';
+import {
+  acquireKeepAlive,
+  isKeepAliveRunning,
+  releaseKeepAlive,
+  updateKeepAlive,
+} from './background-keepalive';
+import { isMemoryPressured } from './memory-limiter';
 import { useVaultStore } from './store';
 import type { VaultItem } from './types';
 
@@ -30,8 +37,12 @@ import type { VaultItem } from './types';
  * - The runner never overlaps heavy phases: imports → embeddings → enhance,
  *   drained strictly in that order (preemption ladder, table-driven in
  *   upscale-core and covered by unit tests).
- * - Foreground-only: backgrounding pauses at the next tile boundary. No
- *   headless JS, no wake locks, no OS services.
+ * - Background-capable: while a job runs, the runner holds the foreground
+ *   service (see background-keepalive), so enhancement continues after the
+ *   app is backgrounded/screen-off. The hold spans the whole runner session
+ *   — releasing between jobs would let Android refuse a background restart
+ *   of the service. If the service cannot start, the runner falls back to
+ *   pausing at the next tile boundary until the next foreground kick.
  * - Thermal pacing between tiles via the optional native module; graceful
  *   fallback to plain yields when it is missing.
  * - Enqueue dedupes by (item_id, scale); pending jobs capped at 200.
@@ -362,7 +373,15 @@ function decisionInputs(settings: EnhanceSettings, appState: AppStateStatus): Ru
     minutesOfDay,
     chargingOnly: settings.chargingOnly,
     charging: true, // expo-battery deferred — gate is inert while false is configured
-    appState: appState === 'active' ? 'active' : appState === 'inactive' ? 'inactive' : 'background',
+    // A running foreground service counts as "active" for the ladder: the
+    // process is deliberately kept alive, so tiles may continue.
+    appState: isKeepAliveRunning()
+      ? 'active'
+      : appState === 'active'
+        ? 'active'
+        : appState === 'inactive'
+          ? 'inactive'
+          : 'background',
     importActive: heavy.importActive,
     embeddingActive: heavy.embeddingActive,
     thermalStop: false, // thermal stop is handled by pacing, not the ladder
@@ -375,6 +394,16 @@ function decisionInputs(settings: EnhanceSettings, appState: AppStateStatus): Ru
 async function runRunner(): Promise<void> {
   if (running) return;
   running = true;
+  // The foreground-service hold spans this whole runner session (all jobs),
+  // not one job: releasing between jobs would drop the service, and Android
+  // refuses to restart it from the background.
+  let held = false;
+  const ensureHeld = async () => {
+    if (!held) {
+      await acquireKeepAlive('upscale', { label: 'Enhancing images…' });
+      held = true;
+    }
+  };
   try {
     const db = await getDb();
     while (wake) {
@@ -390,10 +419,19 @@ async function runRunner(): Promise<void> {
         if (!row) break;
 
         const settings = await getEnhanceSettings();
-        const decision = runnerDecision({
-          ...decisionInputs(settings, (AppState.currentState || 'active') as AppStateStatus),
-          hasPendingWork: true,
-        });
+        const decide = () =>
+          runnerDecision({
+            ...decisionInputs(settings, (AppState.currentState || 'active') as AppStateStatus),
+            hasPendingWork: true,
+          });
+        let decision = decide();
+        if (decision !== 'run' && !isKeepAliveRunning() && AppState.currentState !== 'active') {
+          // Backgrounded with work pending: try to raise the foreground
+          // service (Android may refuse from the background — then the
+          // re-decision stays 'pause' and we resume on the next kick).
+          await ensureHeld();
+          decision = decide();
+        }
         if (decision !== 'run') {
           diag.info('upscale-queue', `idle (${decision})`, {
             windowMode: settings.windowMode,
@@ -401,6 +439,9 @@ async function runRunner(): Promise<void> {
           });
           break; // outside window / blocked — re-evaluated on foreground or kick
         }
+        // Start (or keep) the service before the first tile so backgrounding
+        // mid-job cannot strand the runner between jobs.
+        await ensureHeld();
 
         try {
           await processJob(row);
@@ -416,6 +457,7 @@ async function runRunner(): Promise<void> {
     console.warn('upscale runner crashed', e);
   } finally {
     running = false;
+    if (held) await releaseKeepAlive('upscale').catch(() => {});
     await useUpscaleQueueStore.getState().refresh().catch(() => {});
   }
 }
@@ -482,11 +524,23 @@ async function processJob(row: UpscaleQueueRow): Promise<void> {
             headroom: t.headroom,
             batteryTempC: t.batteryTempC,
           });
+          return delay;
+        }
+        if (await isMemoryPressured()) {
+          // Park like a thermal stop: upscale.ts rechecks pacing every 30s,
+          // so tiles resume on their own once headroom returns instead of
+          // piling allocations into an LMK kill.
+          diag.warn('upscale-queue', 'memory pressure — parked');
+          return null;
         }
         return delay;
       },
       onProgress: (p) => {
         setLive({ jobId: row.id, itemId: row.item_id, tilesDone: p.tile, tilesTotal: p.tiles });
+        updateKeepAlive('upscale', {
+          label: `Enhancing ${row.src_name}`,
+          progress: p.tiles > 0 ? p.tile / p.tiles : null,
+        });
         if (p.tile - lastPersisted >= PERSIST_EVERY) {
           lastPersisted = p.tile;
           void patchJob(row.id, { tiles_done: p.tile, tiles_total: p.tiles }).catch(() => {});
@@ -579,7 +633,8 @@ export async function resumeUpscaleQueue(): Promise<void> {
     console.warn('upscale queue resume failed', e);
   }
 
-  // Foreground-only by design: re-evaluate the window on every foreground.
+  // Re-evaluate the window/ladder on every foreground return (also covers a
+  // runner that paused because the background service could not start).
   // (The runner idles when the window/other phases block; this wakes it.)
   AppState.addEventListener('change', (state) => {
     if (state === 'active' && useUpscaleQueueStore.getState().active) kickRunner();

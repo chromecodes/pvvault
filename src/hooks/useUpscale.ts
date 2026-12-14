@@ -15,15 +15,23 @@ import {
 } from '@/lib/upscale';
 import { mediaFileFor } from '@/lib/vault';
 import { diag } from '@/lib/diag-log';
+import {
+  acquireKeepAlive,
+  isKeepAliveRunning,
+  releaseKeepAlive,
+} from '@/lib/background-keepalive';
+import { waitForMemoryHeadroom } from '@/lib/memory-limiter';
 import type { VaultItem } from '@/lib/types';
 
 /**
  * Viewer Enhance controller (v1.2 phase 2).
  *
  * - Single-flight: one upscale at a time, per the whole app.
- * - Foreground-only: backgrounding cancels at the next tile boundary
- *   (UpscaleAbortedError) — the vault never computes while closed.
- * - Leaving the viewer (unmount) cancels too.
+ * - Background-capable: the run holds the foreground service, so
+ *   backgrounding/screen-off no longer cancels it mid-enhance; the result
+ *   is preserved on disk and hydrated on return. If the service cannot
+ *   start, backgrounding cancels at the next tile boundary as before.
+ * - Leaving the viewer (unmount) still cancels.
  * - Fail closed: the action is hidden entirely while the model is missing
    (`modelReady === false`); run errors fall back to the original with a
  *   quiet notice. The stored original is NEVER modified.
@@ -113,11 +121,20 @@ export function useUpscale() {
         }
       }
 
+      // Fail closed under memory pressure: a viewer enhance that OOMs takes
+      // the whole app down, a skipped one just shows the original.
+      const hasHeadroom = await waitForMemoryHeadroom('viewer-enhance', { maxWaitMs: 15_000 });
+      if (!hasHeadroom) {
+        showNotice('Device memory is low — enhancement skipped to avoid a crash. Free some memory and try again.');
+        return;
+      }
+
       abortRef.current = false;
       const myRun = ++runIdRef.current;
       setBusyItemId(item.id);
       setProgress(null);
       diag.info('upscale', 'viewer run', { id: item.id });
+      await acquireKeepAlive('viewer-enhance', { label: 'Enhancing image…' });
       try {
         const media = mediaFileFor(item);
         const result = await upscaleImage(media.uri, {
@@ -144,6 +161,7 @@ export function useUpscale() {
           showNotice('Enhance failed — showing the original.');
         }
       } finally {
+        await releaseKeepAlive('viewer-enhance').catch(() => {});
         if (runIdRef.current === myRun) {
           setBusyItemId(null);
           setProgress(null);
@@ -164,10 +182,11 @@ export function useUpscale() {
     deleteUpscaledOutput(itemId);
   }, []);
 
-  // Foreground-only: any non-active AppState cancels at the next boundary.
+  // Backgrounding cancels only when the foreground service is not holding
+  // the process up — with it running, the encode finishes in the background.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') cancel();
+      if (state !== 'active' && !isKeepAliveRunning()) cancel();
     });
     return () => sub.remove();
   }, [cancel]);

@@ -39,3 +39,75 @@ Docs: https://docs.expo.dev/eas/index.md
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+
+## Release Build & Deployment (Self-Hosted Android APK)
+
+PVVault ships signed release APKs locally via Gradle and distributes them over Tailscale HTTPS (`https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json`), rather than EAS cloud builds or Google Play. Full blueprint and server details: `docs/v1.0/deployment-and-updates.md`.
+
+### Pre-Release Checklist
+
+1. **Follow the Version Name (`MAJOR.MINOR.PATCH`) & `versionCode` rules:**
+   - **Major update (`X.0.0`)**: breaking changes, incompatible vault/backup schema changes, or major architectural overhaul (resets minor & patch to `0`).
+   - **Feature added (`X.Y.0`)**: new backwards-compatible user-facing feature (e.g. `1.1.0` search, `1.2.0` upscaling; resets patch to `0`).
+   - **Patch work (`X.Y.Z`)**: bug fixes, performance/stability fixes, or small improvements on the current feature line (e.g. `1.2.1` → `1.2.4`).
+   - **`expo.android.versionCode`**: strictly increasing integer (`+1` on **every** release APK, e.g. `15` → `16`). **Never** reset `versionCode` on a major or minor bump—Android refuses to install upgrades unless `versionCode` increases.
+   - **`expo.runtimeVersion`**: update to match `expo.version` whenever native modules/code/config change (or on each release).
+   - Update **`app.json`** (`expo.version`, `expo.android.versionCode`, `expo.runtimeVersion`), **`package.json`** (`"version"` matching `expo.version`), and **`CHANGELOG.md`** (`## [<version>] - YYYY-MM-DD`, from which `scripts/serve-update.mjs` extracts release notes automatically).
+   - Release APK filename convention: `PVVault-<versionName>-<versionCode>.apk`.
+2. **Run quality gates (must all pass before building):**
+   ```bash
+   npx tsc --noEmit
+   npx expo lint
+   npx vitest run
+   ```
+
+### Native Prebuild Policy (Only Use `--clean` When Necessary)
+
+`npx expo prebuild --platform android --clean` deletes `android/` (`.cxx/`, `.gradle/`, `build/`), forcing a slow full C++ NDK/Codegen/R8 rebuild across all 4 ABIs. **Do NOT run `--clean` by default.**
+
+- **Only `src/` / `assets/` / `modules/*/android/` edits (no `app.json` change):** skip `prebuild` completely and run `npm run build:release`.
+- **Standard release version bump (`app.json` `version` / `versionCode` / `runtimeVersion`):** run `npx expo prebuild --platform android` (**without `--clean`**) to sync `build.gradle` and `strings.xml` while keeping C++/Gradle caches intact, then run `npm run build:release`.
+- **Run `npx expo prebuild --platform android --clean` ONLY when:**
+  1. Adding, removing, or upgrading native npm packages or `modules/*`
+  2. Modifying or removing `plugins/*.js`, Android permissions, or `extra.cleartextHttpHosts`
+  3. Upgrading Expo SDK / React Native
+  4. Recovering from stale or broken native/CMake/Gradle build state
+
+### Build & Sign Locally
+
+Signing credentials live outside the repo in `~/.gradle/gradle.properties` (`PVVAULT_STORE_FILE`, `PVVAULT_STORE_PASSWORD`, `PVVAULT_KEY_ALIAS`, `PVVAULT_KEY_PASSWORD`) pointing to `~/.config/pvvault/keys/pvvault-release.p12`. `plugins/with-release-signing.js` fails release tasks if the keystore is missing so builds never fall back to `debug.keystore`.
+
+```bash
+# Default physical-device release build (arm64-v8a only; keeps x86_64 emulator dev intact)
+npm run build:release
+# Optional memory-capped Gradle flags if RAM is tight:
+# npm run build:release -- -Pkotlin.daemon.jvmargs=-Xmx1536m -Dorg.gradle.workers.max=4
+```
+
+- Do **not** narrow `reactNativeArchitectures` in `android/gradle.properties`; `npm run build:release` passes `-PreactNativeArchitectures=arm64-v8a` on the CLI while keeping `x86_64` working for `npx expo run:android`.
+- Verify the APK signature and output before publishing:
+  ```bash
+  "$ANDROID_HOME"/build-tools/*/apksigner verify --verbose --print-certs \
+    android/app/build/outputs/apk/release/app-release.apk
+  ```
+
+### Publish to the Self-Hosted Update Server
+
+`scripts/serve-update.mjs` runs as the linger-enabled systemd user service `pvvault-update.service` (`127.0.0.1:8787`), exposed via `tailscale serve --set-path /pvvault`. It watches `~/pvvault-updates/releases/`, rehashes on change, extracts notes from `CHANGELOG.md`, and atomically rewrites `~/pvvault-updates/update.json`.
+
+1. **Copy via a non-`.apk` temp file and rename atomically** (prevents the watcher from hashing a partial file):
+   ```bash
+   VERSION=$(node -p "require('./app.json').expo.version")
+   CODE=$(node -p "require('./app.json').expo.android.versionCode")
+   DEST="$HOME/pvvault-updates/releases"
+   cp android/app/build/outputs/apk/release/app-release.apk "$DEST/PVVault-${VERSION}-${CODE}.apk.tmp"
+   mv "$DEST/PVVault-${VERSION}-${CODE}.apk.tmp" "$DEST/PVVault-${VERSION}-${CODE}.apk"
+   ```
+2. **Do not start a manual server process** if `pvvault-update.service` is running; if needed, trigger a refresh with `systemctl --user reload-or-restart pvvault-update.service` (or `kill -HUP` on its PID).
+3. **Verify the live Tailscale endpoint & device install:**
+   ```bash
+   curl -fsSL https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json
+   curl -fsSI https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/releases/PVVault-${VERSION}-${CODE}.apk
+   # Optional direct USB check (preserves SQLCipher DB & vault data):
+   adb install -r android/app/build/outputs/apk/release/app-release.apk
+   ```

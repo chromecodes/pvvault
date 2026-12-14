@@ -3,6 +3,8 @@ import QuickCrypto from 'react-native-quick-crypto';
 import { Buffer } from 'buffer';
 import { Directory, File, Paths } from 'expo-file-system';
 import { mediaFileFor } from './vault';
+import { updateKeepAlive, withKeepAlive } from './background-keepalive';
+import { waitForMemoryHeadroom } from './memory-limiter';
 import type { Story, StoryFit } from './types';
 
 const Native = requireNativeModule('StoryEncoder') as {
@@ -81,20 +83,28 @@ async function encodeStoryVideo(story: Story, capped: StoryVideoOpts, key: strin
     .filter((f): f is { uri: string; frames: number } => f !== null);
   if (frames.length < 2) throw new Error('Not enough images in this story');
 
-  const sub = capped.onProgress
-    ? Native.addListener('onEncodeProgress', (ev) => {
-        if (ev.key === key) capped.onProgress?.(ev.progress);
-      })
-    : null;
+  const sub = Native.addListener('onEncodeProgress', (ev) => {
+    if (ev.key !== key) return;
+    updateKeepAlive('story-encode', {
+      label: 'Building story video…',
+      progress: ev.progress,
+    });
+    capped.onProgress?.(ev.progress);
+  });
   try {
-    await Native.encodeStoryAsync({
-      frames,
-      width: capped.width,
-      height: capped.height,
-      fps: outFps,
-      fit: capped.fit,
-      key,
-      outPath: out.uri.replace('file://', ''),
+    // Hold the foreground service for the whole native encode so building a
+    // story keeps working after the app is backgrounded/screen-off.
+    await withKeepAlive('story-encode', { label: 'Building story video…' }, async () => {
+      await waitForMemoryHeadroom('story-encode');
+      return Native.encodeStoryAsync({
+        frames,
+        width: capped.width,
+        height: capped.height,
+        fps: outFps,
+        fit: capped.fit,
+        key,
+        outPath: out.uri.replace('file://', ''),
+      });
     });
   } finally {
     sub?.remove();

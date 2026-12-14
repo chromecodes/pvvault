@@ -10,6 +10,8 @@ import {
   getImageEmbeddings,
   getImageEmbeddingCoverage,
 } from './db';
+import { updateKeepAlive, withKeepAlive } from './background-keepalive';
+import { waitForMemoryHeadroom } from './memory-limiter';
 import type { VaultItem } from './types';
 
 /**
@@ -212,8 +214,24 @@ export function cancelBackfill(): void {
 /**
  * Computes embeddings for images that don't have one yet.
  * Sequential + yielding so the UI stays responsive. Safe to call repeatedly.
+ * Holds the background foreground service for the whole pass so indexing
+ * continues after the app is backgrounded (or the screen turns off).
  */
 export async function backfillEmbeddings(
+  onProgress?: (p: BackfillProgress) => void
+): Promise<void> {
+  await withKeepAlive('embeddings', { label: 'Indexing images…' }, () =>
+    backfillEmbeddingsInner((p) => {
+      updateKeepAlive('embeddings', {
+        label: 'Indexing images…',
+        progress: p.total > 0 ? p.done / p.total : null,
+      });
+      onProgress?.(p);
+    })
+  );
+}
+
+async function backfillEmbeddingsInner(
   onProgress?: (p: BackfillProgress) => void
 ): Promise<void> {
   if (backfillRunning) return;
@@ -232,6 +250,9 @@ export async function backfillEmbeddings(
     let done = 0;
     for (const item of pending) {
       if (backfillCancel) break;
+      // Park here while the device is memory-pressured instead of risking
+      // an LMK kill mid-sweep (job resumes from DB state regardless).
+      await waitForMemoryHeadroom('embeddings');
       await computeAndStoreEmbedding(item);
       done++;
       if (done % 5 === 0 || done === total) {

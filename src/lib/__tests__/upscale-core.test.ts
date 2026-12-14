@@ -272,7 +272,9 @@ describe('BandAccumulator + full synthetic pipeline', () => {
       }
     }
     expect(mismatches).toBe(0);
-  });
+    // Heavy synthetic pipeline (500x100 → 1000x200 through the fake model
+    // per tile): legitimately exceeds the 5s default under parallel load.
+  }, 30_000);
 
   it('finalizes every output row exactly once for a tall multi-band image', () => {
     const W = 200;

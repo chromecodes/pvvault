@@ -19,6 +19,8 @@ import { checkForApkUpdate } from '@/lib/apk-updates';
 import { resumeQueue, runEmbeddingSweep } from '@/lib/import-queue';
 import { resumeUpscaleQueue } from '@/lib/upscale-queue';
 import { diag, initDiagnostics, setDiagRoute } from '@/lib/diag-log';
+import { isKeepAliveRunning, syncKeepAliveState } from '@/lib/background-keepalive';
+import { initMemoryLimiter } from '@/lib/memory-limiter';
 import { AppLock } from '@/components/AppLock';
 import { ImportQueueBanner } from '@/components/ImportQueueBanner';
 import { EnhanceQueueBanner } from '@/components/EnhanceQueueBanner';
@@ -64,6 +66,7 @@ export default function RootLayout() {
         ensureVaultDirs();
         await getDb(); // opens SQLCipher DB, verifies key, migrates schema
         await initDiagnostics(); // flight recorder: heartbeats, lifecycle, crashes
+        initMemoryLimiter(); // memory-warning listener for the heavy-work limiter
         await migrateEncryptedFilesToPlain(); // one-time: legacy AES files -> originals
         await loadPrefs();
         // Restart any background zip imports left unfinished by a previous run.
@@ -83,7 +86,8 @@ export default function RootLayout() {
 
     // Resume the similarity index after launch — via the queue's visible
     // sweep so the banner shows progress (thousands of images take many
-    // minutes and pause while backgrounded).
+    // minutes; the sweep holds the foreground service, so it also keeps
+    // indexing while backgrounded).
     const backfillTimer = setTimeout(() => {
       void runEmbeddingSweep();
     }, 2500);
@@ -112,11 +116,13 @@ export default function RootLayout() {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useVaultStore.getState().appLock) setLocked(true);
       if (state === 'background') {
-        // Never compute while backgrounded: the search backfill pauses at its
-        // next batch boundary and resumes (resumable rowid cursor) up front.
-        cancelSearchIndexBackfill();
+        // The search backfill pauses at its next batch boundary unless the
+        // foreground service is holding the process up — then it keeps
+        // indexing in the background (resumable rowid cursor either way).
+        if (!isKeepAliveRunning()) cancelSearchIndexBackfill();
       }
       if (state === 'active') {
+        void syncKeepAliveState();
         void resumeSearchIndexBackfill();
         void checkForApkUpdate()
           .then((result) => {

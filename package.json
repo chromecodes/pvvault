@@ -1,6 +1,6 @@
 {
   "name": "pvvault",
-  "version": "1.0.0",
+  "version": "1.2.4",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
@@ -79,7 +79,9 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:release": "bash scripts/build-release-apk.sh",
+    "update-server": "node scripts/serve-update.mjs"
   },
   "private": true
 }

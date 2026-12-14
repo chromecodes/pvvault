@@ -259,6 +259,27 @@ function yieldToUI(): Promise<void> {
   });
 }
 
+type KeepAliveModule = typeof import('./background-keepalive');
+let keepAliveModule: KeepAliveModule | null | undefined;
+
+/**
+ * Lazy-loads the background keep-alive coordinator. Static import would pull
+ * the `expo` package entry into every host that loads this module (unit
+ * tests include it); dynamic import with a catch degrades to no background
+ * hold — the backfill simply pauses in the background as it did before.
+ * (Same pattern as diag-log's lazy `./db` import, in reverse.)
+ */
+async function loadKeepAlive(): Promise<KeepAliveModule | null> {
+  if (keepAliveModule === undefined) {
+    try {
+      keepAliveModule = await import('./background-keepalive');
+    } catch {
+      keepAliveModule = null;
+    }
+  }
+  return keepAliveModule;
+}
+
 /** Settings write on an explicit handle — MUST be used inside migrations:
  * `getDb()` still returns the pending open promise there, so the exported
  * `setSetting` (which awaits `getDb()`) would deadlock the first launch. */
@@ -351,7 +372,11 @@ export async function resumeSearchIndexBackfill(): Promise<void> {
   if ((await getSetting('fts_backfill_done')) === '1') return;
   searchBackfillCancelled = false;
   searchBackfillRunning = true;
+  const keepAlive = await loadKeepAlive();
   try {
+    // Hold the foreground service so indexing survives backgrounding (the
+    // _layout cancel only fires when the service is not running).
+    await keepAlive?.acquireKeepAlive('search-index', { label: 'Indexing search…' });
     let cursor = Number((await getSetting('fts_backfill_rowid')) ?? 0) || 0;
     for (;;) {
       if (searchBackfillCancelled) return;
@@ -388,10 +413,12 @@ export async function resumeSearchIndexBackfill(): Promise<void> {
       });
       cursor = rows[rows.length - 1].rid;
       await setSetting('fts_backfill_rowid', String(cursor));
+      keepAlive?.updateKeepAlive('search-index', { label: 'Indexing search…' });
       await yieldToUI();
     }
   } finally {
     searchBackfillRunning = false;
+    await keepAlive?.releaseKeepAlive('search-index').catch(() => {});
   }
 }
 

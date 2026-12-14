@@ -8,6 +8,7 @@ import { parseExif } from './exif';
 import { diag } from './diag-log';
 import { vaultEnhancedDir } from './vault';
 import { MODEL_ASSET } from './upscale-model-asset';
+import { backgroundDelay } from './background-keepalive';
 import {
   BandAccumulator,
   UPSCALE_TILE,
@@ -266,15 +267,17 @@ export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<U
             // Thermal stop: park until recovery (runner rechecks in 30 s).
             while (true) {
               if (opts.shouldAbort?.()) throw new UpscaleAbortedError();
-              await new Promise((r) => setTimeout(r, 30_000));
+              // Native-pool delay: JS timers stall while backgrounded, which
+              // would park the tile loop past the next foreground return.
+              await backgroundDelay(30_000);
               const retry = await opts.pacing();
               if (retry !== null) break;
             }
           } else if (delay > 0) {
-            await new Promise((r) => setTimeout(r, delay));
+            await backgroundDelay(delay);
           }
         } else if (opts.tileDelayMs && opts.tileDelayMs > 0) {
-          await new Promise((r) => setTimeout(r, opts.tileDelayMs));
+          await backgroundDelay(opts.tileDelayMs);
         }
       }
 

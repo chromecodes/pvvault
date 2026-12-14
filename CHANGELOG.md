@@ -5,7 +5,24 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-14
+
 ### Added
+- **Background work keeps running** — imports, image indexing (embeddings + search),
+  story building/encoding, and batch/viewer enhancement now continue after the app is
+  backgrounded or the screen goes off, held up by a persistent foreground-service
+  notification with live progress (new local `background-keepalive` module; a small
+  refcounted coordinator in `src/lib/background-keepalive.ts` starts it when the first
+  queue acquires it and stops it when the last one drains). Settings → Background work
+  links to the system battery-optimization exemption and notification settings for
+  manufacturers that kill it anyway. Requires a new native build (not an OTA update);
+  on Android 15+ the system `dataSync` quota can still stop very long jobs.
+- **Memory limiter for background work** — imports, indexing (embeddings), story
+  building and batch/viewer enhancement now watch real device memory (native
+  snapshot + system memory warnings) and park at their next boundary while the
+  device is pressured instead of risking an OOM/LMK crash; story building caps
+  its working set to device RAM (bounded SQL load), tile pacing parks like a
+  thermal stop, and viewer Enhance refuses with a notice under pressure.
 - **Focal-point pinch zoom in the viewer** — zooming anchors at the midpoint between
   your fingers instead of the view center: pinch into a corner and that corner follows
   your fingers (per-frame re-anchoring `t' = f + k·(t − f)` against the pinch focal

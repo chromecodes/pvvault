@@ -12,6 +12,12 @@ import {
   orderClusterWithGroups,
   reorderWithinGroups,
 } from './story-order';
+import { updateKeepAlive, withKeepAlive } from './background-keepalive';
+import {
+  capByMemory,
+  getMemorySnapshot,
+  waitForMemoryHeadroom,
+} from './memory-limiter';
 import type { Story, VaultItem } from './types';
 
 export type { Story };
@@ -105,6 +111,21 @@ export async function buildStories(
   pinSimilarity: number = PIN_SIMILARITY,
   onProgress?: (p: BuildProgress) => void
 ): Promise<Story[]> {
+  // Clustering thousands of vectors takes minutes with the screen off —
+  // hold the foreground service for the whole build.
+  return withKeepAlive('story-build', { label: 'Building stories…' }, () =>
+    buildStoriesInner(threshold, pinSimilarity, (p) => {
+      updateKeepAlive('story-build', { label: p.label, progress: p.pct });
+      onProgress?.(p);
+    })
+  );
+}
+
+async function buildStoriesInner(
+  threshold: number,
+  pinSimilarity: number = PIN_SIMILARITY,
+  onProgress?: (p: BuildProgress) => void
+): Promise<Story[]> {
   // Throttled reporter: ≥0.5% movement or a label change triggers a callback.
   let lastPct = -1;
   let lastLabel = '';
@@ -121,13 +142,20 @@ export async function buildStories(
   // Single query: metadata + embedding BLOBs together (a second full scan of
   // the 40MB+ of blobs doubled the silent load time).
   report(0.01, 'Loading library…');
+  // Memory limiter: don't materialize thousands of embedding BLOBs + the
+  // flat f32 store on a pressured/low-RAM device — cap the working set to
+  // what the device can hold (and bound the SQL load itself, not just the
+  // slice after it). ~12 KB/item covers the retained BLOB copy + flat copy.
+  await waitForMemoryHeadroom('story-build');
+  const memSnap = await getMemorySnapshot();
+  const inputCap = capByMemory(memSnap.totalBytes, 12 * 1024, HARD_INPUT_CAP);
   const loaded = await db.getAllAsync<VaultItem & { embedding: Uint8Array }>(
     `SELECT ${ITEM_COLS}, embedding FROM items WHERE type = 'image' AND embedding IS NOT NULL
-     ORDER BY date_added DESC`
+     ORDER BY date_added DESC LIMIT ${inputCap}`
   );
   if (loaded.length < 2) return [];
 
-  const n = Math.min(loaded.length, HARD_INPUT_CAP);
+  const n = Math.min(loaded.length, inputCap);
   const used = loaded.slice(0, n);
   const rowById = new Map(loaded.map((r) => [r.id, r]));
   const dim = rowById.get(used[0].id)?.embedding

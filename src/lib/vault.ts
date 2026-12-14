@@ -45,6 +45,8 @@ export interface ImportFilesOptions {
   deferEmbedding?: boolean;
   /** Cooperative abort — checked between files; throws {@link ImportAbortedError}. */
   shouldAbort?: () => boolean;
+  /** Memory gate — awaited before each file; pauses under device memory pressure. */
+  memoryGate?: () => Promise<void>;
 }
 
 export interface ImportZipOptions extends ImportFilesOptions {
@@ -166,6 +168,7 @@ export async function importFiles(
 
   for (let i = 0; i < total; i++) {
     if (opts?.shouldAbort?.()) throw new ImportAbortedError();
+    await opts?.memoryGate?.();
     const file = files[i];
     const label = file.name;
     onProgress?.({ done: i, total, current: label, phase: 'encrypt' });
@@ -523,7 +526,11 @@ export async function importZip(
           ],
           (p) =>
             onProgress?.({ ...p, done: i, total, current: staged.path, phase: p.phase ?? 'encrypt' }),
-          { deferEmbedding: opts?.deferEmbedding, shouldAbort: opts?.shouldAbort }
+          {
+            deferEmbedding: opts?.deferEmbedding,
+            shouldAbort: opts?.shouldAbort,
+            memoryGate: opts?.memoryGate,
+          }
         );
         summary.imported += res.imported;
         summary.skipped += res.skipped;

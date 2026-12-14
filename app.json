@@ -2,8 +2,8 @@
   "expo": {
     "name": "PVVault",
     "slug": "pvvault",
-    "version": "1.2.3",
-    "runtimeVersion": "1.0.0",
+    "version": "1.2.4",
+    "runtimeVersion": "1.2.4",
     "updates": {
       "enabled": true,
       "checkAutomatically": "ON_LOAD",
@@ -28,9 +28,13 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.pvvault.app",
-      "versionCode": 14,
+      "versionCode": 15,
       "permissions": [
-        "android.permission.REQUEST_INSTALL_PACKAGES"
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+        "android.permission.WAKE_LOCK",
+        "android.permission.POST_NOTIFICATIONS"
       ]
     },
     "web": {
@@ -66,6 +70,7 @@
         }
       ],
       "./plugins/with-vault-security.js",
+      "./plugins/with-background-keepalive.js",
       "./plugins/with-release-signing.js",
       "expo-font",
       "expo-sharing",

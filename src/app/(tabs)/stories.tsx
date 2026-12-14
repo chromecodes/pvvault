@@ -143,7 +143,7 @@ export default function StoriesScreen() {
               </Text>
               <Text style={styles.emptyText}>
                 Stories are built from visual similarity, which needs each image indexed first.
-                Keep the app open to let indexing finish — it pauses in the background.
+                Indexing keeps running in the background behind the PVVault notification.
               </Text>
             </View>
           ) : (

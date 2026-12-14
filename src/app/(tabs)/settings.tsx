@@ -12,11 +12,13 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import Constants from 'expo-constants';
 import { File, Paths } from 'expo-file-system';
 import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
 import { exportDiagnostics } from '@/lib/diag-log';
+import { openBatteryExemption, openNotificationSettings } from '@/lib/background-keepalive';
 import { BACKUP_MIME, exportVaultBackup, restoreVaultBackup } from '@/lib/backup';
 import { checkForAppUpdate, downloadAndApplyAppUpdate, getUpdateStatus } from '@/lib/updates';
 import {
@@ -104,6 +106,7 @@ export default function SettingsScreen() {
   const [urlModalVisible, setUrlModalVisible] = useState(false);
   const [diagBusy, setDiagBusy] = useState<'copy' | 'share' | null>(null);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
+  const [backgroundMessage, setBackgroundMessage] = useState<string | null>(null);
   const [searchRebuilding, setSearchRebuilding] = useState(false);
   const [enhance, setEnhance] = useState<EnhanceSettings | null>(null);
 
@@ -151,6 +154,26 @@ export default function SettingsScreen() {
     } finally {
       setDiagBusy(null);
     }
+  };
+
+  const onBatteryExemption = async () => {
+    const result = await openBatteryExemption();
+    if (!result) {
+      setBackgroundMessage('Available in Android builds with the background service.');
+    } else if (result.exempt) {
+      setBackgroundMessage('PVVault is already exempt from battery optimization.');
+    } else {
+      setBackgroundMessage('Choose "Allow" / "Unrestricted" for PVVault in the system dialog.');
+    }
+  };
+
+  const onNotificationSettings = async () => {
+    const opened = await openNotificationSettings();
+    setBackgroundMessage(
+      opened
+        ? 'Allow notifications for PVVault so background progress stays visible.'
+        : 'Available in Android builds with the background service.'
+    );
   };
 
   const refreshCoverage = () => {
@@ -770,7 +793,9 @@ export default function SettingsScreen() {
           {/* Updates */}
           <Section title="App updates" icon="cloud-download-outline">
             <View style={styles.updateMeta}>
-              <Text style={styles.updateVersion}>PVVault v1.0.0</Text>
+              <Text style={styles.updateVersion}>
+                {`PVVault v${apkVersion?.versionName ?? Constants.expoConfig?.version ?? '—'}`}
+              </Text>
               {updStatus?.runtimeVersion ? (
                 <Text style={styles.updateRuntime}>Runtime {updStatus.runtimeVersion}</Text>
               ) : null}
@@ -887,6 +912,26 @@ export default function SettingsScreen() {
             </Pressable>
           </Section>
 
+          <Section title="Background work" icon="notifications-outline">
+            <Text style={styles.sectionText}>
+              Imports, indexing, story building and enhancing keep running in the background
+              behind a persistent notification. Some manufacturers stop it anyway — exempt
+              PVVault from battery optimization if long jobs stall screen-off, and allow
+              notifications so progress stays visible.
+            </Text>
+            {backgroundMessage ? <Text style={styles.updateMessage}>{backgroundMessage}</Text> : null}
+            <View style={styles.updateActions}>
+              <Pressable style={styles.secondaryBtn} onPress={() => void onBatteryExemption()}>
+                <Ionicons name="battery-charging-outline" size={16} color={colors.accent} />
+                <Text style={styles.secondaryBtnText}>Battery exemption</Text>
+              </Pressable>
+              <Pressable style={styles.secondaryBtn} onPress={() => void onNotificationSettings()}>
+                <Ionicons name="notifications-outline" size={16} color={colors.accent} />
+                <Text style={styles.secondaryBtnText}>Notifications</Text>
+              </Pressable>
+            </View>
+          </Section>
+
           <Section title="Diagnostics" icon="terminal-outline">
             <Text style={styles.sectionText}>
               A rolling activity log of screens, loads, imports, timers and errors — kept on this
@@ -936,7 +981,9 @@ export default function SettingsScreen() {
             <Ionicons name="chevron-forward" size={18} color={colors.danger} />
           </Pressable>
 
-          <Text style={styles.footer}>PVVault v1.0.0 · on-device only</Text>
+          <Text style={styles.footer}>
+            {`PVVault v${apkVersion?.versionName ?? Constants.expoConfig?.version ?? '—'} · on-device only`}
+          </Text>
         </ScrollView>
       )}
 

@@ -7,6 +7,13 @@ import { ImportAbortedError, importZip, isZipFile } from './vault';
 import { autoEnqueueAfterEmbeddings, registerHeavyPhaseSignals } from './upscale-queue';
 import { useVaultStore } from './store';
 import { diag } from './diag-log';
+import {
+  acquireKeepAlive,
+  backgroundDelay,
+  releaseKeepAlive,
+  updateKeepAlive,
+} from './background-keepalive';
+import { waitForMemoryHeadroom } from './memory-limiter';
 import type { ImportProgress } from './types';
 
 /**
@@ -171,7 +178,9 @@ function deleteStagingDir(jobId: string): void {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+  // Native-pool delay: JS timers stall while the activity is paused, which
+  // would wedge the pump between archives when backgrounded.
+  return backgroundDelay(ms);
 }
 
 // ---------- enqueue ----------
@@ -265,6 +274,10 @@ async function runPump(): Promise<void> {
   if (pumping) return;
   pumping = true;
   try {
+    // Keep the process alive in the background for the whole pump session
+    // (extraction + the deferred embedding sweep below). Released in
+    // `finally` when the queue has drained.
+    await acquireKeepAlive('import', { label: 'Importing archives…' });
     const db = await getDb();
     while (pumpWake) {
       pumpWake = false;
@@ -302,6 +315,7 @@ async function runPump(): Promise<void> {
     console.warn('import queue pump crashed', e);
   } finally {
     pumping = false;
+    await releaseKeepAlive('import').catch(() => {});
     await useImportQueueStore.getState().refresh().catch(() => {});
   }
 }
@@ -363,12 +377,19 @@ async function processJob(row: QueueRow): Promise<void> {
           currentFile: p.current || null,
           phase: p.phase ?? 'extract',
         });
+        updateKeepAlive('import', {
+          label: p.current ? `Importing ${p.current}` : 'Importing archives…',
+          progress: p.total > 0 ? p.done / p.total : null,
+        });
       },
       {
         stagingName: `zip-import-${row.id}`,
         skipPaths,
         deferEmbedding: true,
         shouldAbort: () => cancelRequested.has(row.id),
+        memoryGate: async () => {
+          await waitForMemoryHeadroom('import');
+        },
         onEntryImported: (entryPath) => {
           void db
             .runAsync('INSERT OR REPLACE INTO import_queue_entries (job_id, path) VALUES (?, ?)', [
@@ -435,8 +456,10 @@ async function processJob(row: QueueRow): Promise<void> {
  * un-embedded. Runs once after the queue fully drains (and at launch), with a
  * small retry loop because a concurrently-running backfill makes
  * backfillEmbeddings a no-op. The banner shows live progress during the
- * sweep — with thousands of images this takes many minutes and pauses while
- * the app is backgrounded (Android JS-timer stall), so visibility matters.
+ * sweep; with thousands of images this takes many minutes — the sweep holds
+ * the background foreground service (via backfillEmbeddings), so it keeps
+ * indexing after the app is backgrounded, and the notification shows the
+ * same progress.
  */
 let sweepRunning = false;
 /** True while the all-archives embedding sweep is running (runner gate). */
@@ -456,9 +479,13 @@ export async function runEmbeddingSweep(): Promise<void> {
     );
     embeddedIds = missing.map((r) => r.id);
     for (let attempt = 0; attempt < 3; attempt++) {
-      await backfillEmbeddings((p) =>
-        setLive({ jobId: '', jobName: 'All archives', done: p.done, total: p.total, currentFile: null, phase: 'embed' })
-      );
+      await backfillEmbeddings((p) => {
+        setLive({ jobId: '', jobName: 'All archives', done: p.done, total: p.total, currentFile: null, phase: 'embed' });
+        updateKeepAlive('embeddings', {
+          label: 'Indexing images…',
+          progress: p.total > 0 ? p.done / p.total : null,
+        });
+      });
       const coverage = await embeddingCoverage();
       if (coverage.embedded >= coverage.total) break;
       await sleep(2000);
