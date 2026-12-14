@@ -27,7 +27,17 @@ Versioned docs live in `docs/` (v1 index: [`docs/v1.0/README.md`](./docs/v1.0/RE
   [Security](./docs/v1.0/security.md) · [Development](./docs/v1.0/development.md) ·
   [Deployment & updates](./docs/v1.0/deployment-and-updates.md)
 - **v1.1 — in-vault search**: [plan + implementation](./docs/v1.1/PLAN.md)
-- **v1.2 — upscaling / Enhance**: [plan](./docs/v1.2/plan.md)
+- **v1.2 — upscaling / Enhance**: [plan](./docs/v1.2/plan.md) ·
+  [execution plan (queue)](./docs/v1.2/execution-plan-queue.md) ·
+  [phase 1 notes](./docs/v1.2/phase-1-notes.md) ·
+  [phase 3 notes](./docs/v1.2/phase-3-notes.md)
+- **v1.2.x patches** (each folder: issue / plan / fixed; 1.2.1–1.2.4 are
+  backfilled records — the patches predate the docs rule):
+  [1.2.1](./docs/v1.2/1.2.1/patch_fixed.md) ·
+  [1.2.2](./docs/v1.2/1.2.2/patch_fixed.md) (never published as an APK —
+  folded into 1.2.3) ·
+  [1.2.3](./docs/v1.2/1.2.3/patch_fixed.md) ·
+  [1.2.4](./docs/v1.2/1.2.4/patch_fixed.md)
 - **v1.2.5 — stories build cache (patch)**: [patch issue](./docs/v1.2/1.2.5/patch_issue.md) ·
   [patch plan](./docs/v1.2/1.2.5/patch_plan.md) · [patch fixed](./docs/v1.2/1.2.5/patch_fixed.md)
 - **Logs** — [error log](./docs/v1.2/logs/error-log.md) · [build log](./docs/v1.2/logs/build-log.md)

@@ -38,11 +38,26 @@ docs/
 
 | Patch | Status | Docs |
 |---|---|---|
-| `1.2.5` | **closed** (`patch_fixed.md`) | [patch_issue](./v1.2/1.2.5/patch_issue.md) · [patch_plan](./v1.2/1.2.5/patch_plan.md) · [patch_fixed](./v1.2/1.2.5/patch_fixed.md) |
+| `1.2.1` | closed — released 2026-12-13 (code 12) † | [issue](./v1.2/1.2.1/patch_issue.md) · [plan](./v1.2/1.2.1/patch_plan.md) · [fixed](./v1.2/1.2.1/patch_fixed.md) |
+| `1.2.2` | closed — **never published as an APK** (folded into 1.2.3) † | [issue](./v1.2/1.2.2/patch_issue.md) · [plan](./v1.2/1.2.2/patch_plan.md) · [fixed](./v1.2/1.2.2/patch_fixed.md) |
+| `1.2.3` | closed — released 2026-12-14 (code 14) † | [issue](./v1.2/1.2.3/patch_issue.md) · [plan](./v1.2/1.2.3/patch_plan.md) · [fixed](./v1.2/1.2.3/patch_fixed.md) |
+| `1.2.4` | closed — released 2026-12-14 (code 15) † | [issue](./v1.2/1.2.4/patch_issue.md) · [plan](./v1.2/1.2.4/patch_plan.md) · [fixed](./v1.2/1.2.4/patch_fixed.md) |
+| `1.2.5` | closed — released 2026-12-14 (code 16) | [patch_issue](./v1.2/1.2.5/patch_issue.md) · [patch_plan](./v1.2/1.2.5/patch_plan.md) · [patch_fixed](./v1.2/1.2.5/patch_fixed.md) |
+| `1.2.6` | **open** — in progress (no `patch_fixed.md` while work runs) | [issue](./v1.2/1.2.6/patch_issue.md) · [plan](./v1.2/1.2.6/patch_plan.md) |
+
+† Backfilled on 2026-12-14: these patches predate the patch-version docs
+rule, so their folders were reconstructed from git history, `CHANGELOG.md`
+and the `docs/v1.2/logs/` records. The 1.2.6 folder was opened by the next
+patch's own work per the rule (highest closed patch + 1).
 
 ## History
 
-- `docs/v1.0/` — v1 reference docs, archived
-- `docs/v1.1/` — in-vault search
-- `docs/v1.2/` — upscaling / Enhance (1.2.0 feature docs; patches live in
-  `docs/v1.2/<X.Y.Z>/`)
+- `docs/v1.0/` — v1 reference docs, archived (predates the rule; not
+  backfilled into patch folders)
+- `docs/v1.1/` — in-vault search (predates the rule; no 1.1.x patches were
+  released, so nothing to backfill)
+- `docs/v1.2/` — upscaling / Enhance. The **1.2.0 feature release** keeps its
+  docs at the minor root — `plan.md` (locked design),
+  `execution-plan-queue.md` and `phase-1/3-notes.md` (feature execution
+  artifacts, written before the rule) — these are feature docs, not patch
+  docs, and stay put. Patch releases live in `docs/v1.2/<X.Y.Z>/`.
