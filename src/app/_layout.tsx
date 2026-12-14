@@ -6,7 +6,10 @@ import { AppState, Pressable, Text, View } from 'react-native';
 import { Stack, ThemeProvider, usePathname, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
-import { usePreventScreenCapture } from 'expo-screen-capture';
+import {
+  allowScreenCaptureAsync,
+  preventScreenCaptureAsync,
+} from 'expo-screen-capture';
 import { Ionicons } from '@expo/vector-icons';
 import { ensureVaultDirs, migrateEncryptedFilesToPlain } from '@/lib/vault';
 import {
@@ -26,12 +29,23 @@ import { ImportQueueBanner } from '@/components/ImportQueueBanner';
 import { EnhanceQueueBanner } from '@/components/EnhanceQueueBanner';
 import { UpdatePromptSheet } from '@/components/UpdatePromptSheet';
 import { VaultDarkTheme, colors, radius, spacing, createThemedStyles, useThemePalette } from '@/lib/theme';
+import { CAPTURE_POLICY_KEY } from '@/lib/screen-capture-policy';
 
 SplashScreen.preventAutoHideAsync();
 
+/**
+ * 1.2.7 fail-closed startup: engage FLAG_SECURE as early as possible, before
+ * any async preference work, so splash, lock screen and the first vault render
+ * are never capturable. This call can be a no-op while the activity is still
+ * attaching (the module resolves the flag against the current activity), so
+ * the boot sequence re-asserts the stored policy after loadPrefs() — the call
+ * is idempotent and cheap.
+ */
+void preventScreenCaptureAsync(CAPTURE_POLICY_KEY).catch(() => {
+  // Boot reconcile below retries; nothing insecure is assumed in the meantime.
+});
+
 export default function RootLayout() {
-  // FLAG_SECURE: no screenshots, no screen recording, blank recents preview.
-  usePreventScreenCapture();
 
   // Flight recorder: track which screen the user is on (attached to every
   // diagnostic entry, so a crash report names the screen it happened on).
@@ -69,6 +83,23 @@ export default function RootLayout() {
         initMemoryLimiter(); // memory-warning listener for the heavy-work limiter
         await migrateEncryptedFilesToPlain(); // one-time: legacy AES files -> originals
         await loadPrefs();
+        // Reconcile the capture policy with the user's stored choice (1.2.7).
+        // The early module-scope call can silently fail when no activity is
+        // attached yet, so the stored ON state is re-asserted here (idempotent)
+        // rather than assumed; a stored OFF releases the flag. AppState cycles
+        // and root re-renders never re-run this: the Android window flag
+        // persists for the process, so there is no flicker and no fighting
+        // the setting.
+        const storedProtect = useVaultStore.getState().preventScreenCapture;
+        try {
+          if (storedProtect) {
+            await preventScreenCaptureAsync(CAPTURE_POLICY_KEY);
+          } else {
+            await allowScreenCaptureAsync(CAPTURE_POLICY_KEY);
+          }
+        } catch (e) {
+          diag.warn('boot', `capture policy reconcile failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
         // Hydrate the persisted story build in the background so the tab and
         // story routes render from cache without waiting for a rebuild.
         void useStoriesStore.getState().ensureLoaded();

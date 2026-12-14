@@ -19,6 +19,8 @@ import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
 import { exportDiagnostics } from '@/lib/diag-log';
 import { openBatteryExemption, openNotificationSettings } from '@/lib/background-keepalive';
+import { applyCapturePolicy } from '@/lib/screen-capture-policy';
+import * as ScreenCapture from 'expo-screen-capture';
 import { BACKUP_MIME, exportVaultBackup, restoreVaultBackup } from '@/lib/backup';
 import { checkForAppUpdate, downloadAndApplyAppUpdate, getUpdateStatus } from '@/lib/updates';
 import {
@@ -77,6 +79,8 @@ export default function SettingsScreen() {
   const setStoryFit = useVaultStore((s) => s.setStoryFit);
   const appLock = useVaultStore((s) => s.appLock);
   const setAppLock = useVaultStore((s) => s.setAppLock);
+  const preventScreenCapture = useVaultStore((s) => s.preventScreenCapture);
+  const [captureBusy, setCaptureBusy] = useState(false);
   const themeId = useVaultStore((s) => s.themeId);
   const setThemeId = useVaultStore((s) => s.setThemeId);
   const density = useVaultStore((s) => s.density);
@@ -180,6 +184,45 @@ export default function SettingsScreen() {
       opened
         ? 'Allow notifications for PVVault so background progress stays visible.'
         : 'Available in Android builds with the background service.'
+    );
+  };
+
+  // 1.2.7: capture protection. Native first, persist after — a failed native
+  // call must never store a less-secure value. ON applies immediately; OFF
+  // confirms every time (handled by the caller).
+  const setCaptureProtection = async (protect: boolean) => {
+    if (captureBusy) return;
+    setCaptureBusy(true);
+    try {
+      const result = await applyCapturePolicy(!protect, ScreenCapture);
+      if (!result.ok) {
+        Alert.alert(
+          'Capture setting failed',
+          protect
+            ? 'Screenshot protection could not be applied. Protection stays on.'
+            : 'Capture could not be enabled. Protection stays on.'
+        );
+        return;
+      }
+      useVaultStore.getState().setPreventScreenCapture(protect);
+    } finally {
+      setCaptureBusy(false);
+    }
+  };
+
+  const onPreventCaptureToggle = (want: boolean) => {
+    if (captureBusy) return;
+    if (want) {
+      void setCaptureProtection(true);
+      return;
+    }
+    Alert.alert(
+      'Allow screenshots and recordings?',
+      'Other apps and people with access to this device may capture vault media. Your recents preview will also become visible.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Allow capture', style: 'destructive', onPress: () => void setCaptureProtection(false) },
+      ]
     );
   };
 
@@ -770,10 +813,31 @@ export default function SettingsScreen() {
                 thumbColor="#fff"
               />
             </View>
+            <View style={styles.lockRow}>
+              <Ionicons name="eye-off-outline" size={16} color={colors.textMuted} />
+              <View style={styles.captureBody}>
+                <Text style={styles.lockLabel}>Prevent screenshots & recording</Text>
+                <Text style={styles.captureSub}>
+                  {preventScreenCapture
+                    ? 'Screenshots, screen recordings and recents previews are blocked.'
+                    : 'Vault content can appear in screenshots, recordings and recents.'}
+                </Text>
+              </View>
+              {captureBusy ? (
+                <ActivityIndicator size="small" color={colors.accent} />
+              ) : (
+                <Switch
+                  value={preventScreenCapture}
+                  onValueChange={onPreventCaptureToggle}
+                  trackColor={{ true: colors.accent, false: colors.line }}
+                  thumbColor="#fff"
+                />
+              )}
+            </View>
             <SecurityRow icon="shield-checkmark-outline" text="Files stay in the app's private sandbox" />
             <SecurityRow icon="lock-closed-outline" text="Metadata database encrypted (SQLCipher)" />
             <SecurityRow icon="cloud-offline-outline" text="Android auto-backup disabled" />
-            <SecurityRow icon="eye-off-outline" text="Screenshots and recents preview blocked" />
+            <CaptureSecurityRow protectedOn={preventScreenCapture} />
             <SecurityRow icon="finger-print-outline" text="App lock with PIN / biometrics" />
           </Section>
 
@@ -1225,6 +1289,29 @@ function SecurityRow({ icon, text }: { icon: keyof typeof Ionicons.glyphMap; tex
   );
 }
 
+/** Truthful capture row: green check when protected, open eye + warning when not. */
+function CaptureSecurityRow({ protectedOn }: { protectedOn: boolean }) {
+  return (
+    <View style={styles.securityRow}>
+      {protectedOn ? (
+        <View style={styles.securityCheck}>
+          <Ionicons name="checkmark" size={12} color={colors.ok} />
+        </View>
+      ) : (
+        <View style={styles.securityCheckWarn}>
+          <Ionicons name="alert" size={11} color={colors.danger} />
+        </View>
+      )}
+      <Ionicons name={protectedOn ? 'eye-off-outline' : 'eye-outline'} size={16} color={colors.textMuted} />
+      <Text style={styles.securityRowText}>
+        {protectedOn
+          ? 'Screenshots and recents preview blocked'
+          : 'Screenshots and recents preview allowed'}
+      </Text>
+    </View>
+  );
+}
+
 const Divider = () => <View style={styles.divider} />;
 
 const styles = createThemedStyles({
@@ -1503,6 +1590,16 @@ const styles = createThemedStyles({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  securityCheckWarn: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(248,113,113,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  captureBody: { flex: 1, gap: 2 },
+  captureSub: { color: colors.textMuted, fontSize: 11, lineHeight: 15 },
   securityRowText: { color: colors.text, fontSize: 13, flex: 1 },
 
   danger: {

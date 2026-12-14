@@ -34,6 +34,10 @@ import {
   type StoryCacheMeta,
 } from './story-cache';
 import type { ApkUpdateManifest } from './apk-updates';
+import {
+  parseCapturePref,
+  serializeCapturePref,
+} from './screen-capture-policy';
 
 /** Pref setters are synchronous for the UI but serialized for SQLCipher. */
 const prefWrites = createPrefWriteQueue(setSetting);
@@ -89,6 +93,13 @@ interface VaultStoreState {
   /** require biometric / device-credential unlock on launch + return to foreground */
   appLock: boolean;
   setAppLock: (v: boolean) => void;
+  /**
+   * Screen-capture protection (1.2.7, device-local): when true,
+   * `FLAG_SECURE` blocks screenshots, recordings and the recents preview.
+   * The native flag must already match before this flips (fail closed).
+   */
+  preventScreenCapture: boolean;
+  setPreventScreenCapture: (v: boolean) => void;
   /** appearance: theme preset + layout density */
   themeId: string;
   density: 'cozy' | 'compact';
@@ -163,6 +174,11 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
     set({ appLock: v });
     queueSetting('appLock', v ? '1' : '0');
   },
+  preventScreenCapture: true,
+  setPreventScreenCapture: (v) => {
+    set({ preventScreenCapture: v });
+    queueSetting('preventScreenCapture', serializeCapturePref(v));
+  },
   themeId: 'violet',
   density: 'cozy',
   appearanceVersion: 0,
@@ -222,7 +238,7 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
 }));
 
 export async function loadPrefs(): Promise<void> {
-  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter, appLock, themeId, density, st, sps, sf, sfit, apkUpdateUrl, dismissedApkVersionCode] =
+  const [viewMode, sortField, sortDir, simSourceId, simSourceName, gridStyle, gridColumns, monthFilter, appLock, themeId, density, st, sps, sf, sfit, apkUpdateUrl, dismissedApkVersionCode, preventScreenCapture] =
     await Promise.all([
       getSetting('viewMode'),
       getSetting('sortField'),
@@ -241,6 +257,7 @@ export async function loadPrefs(): Promise<void> {
       getSetting('storyFit'),
       getSetting('apkUpdateUrl'),
       getSetting('dismissedApkVersionCode'),
+      getSetting('preventScreenCapture'),
     ]);
   useVaultStore.setState({
     viewMode: viewMode === 'list' ? 'list' : 'grid',
@@ -256,6 +273,7 @@ export async function loadPrefs(): Promise<void> {
     columns: Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, parseInt(gridColumns ?? '3', 10) || 3)),
     monthFilter: monthFilter || null,
     appLock: appLock == null ? true : appLock === '1',
+    preventScreenCapture: parseCapturePref(preventScreenCapture),
     themeId: themeId || 'violet',
     density: density === 'compact' ? 'compact' : 'cozy',
     storyThreshold: st ? parseFloat(st) : 0.72,

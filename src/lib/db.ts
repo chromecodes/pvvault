@@ -746,6 +746,10 @@ export async function restoreBackupData(data: VaultBackupData): Promise<number> 
       );
     }
     for (const s of data.settings ?? []) {
+      // 1.2.7: capture protection is a device-local security choice — a
+      // backup must never silently weaken the current device's policy. Every
+      // other setting restores as-is.
+      if (s.key === 'preventScreenCapture') continue;
       await db.runAsync(
         'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
         [s.key, s.value]

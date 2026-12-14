@@ -5,6 +5,27 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-15
+
+### Added
+
+- **Prevent screenshots & recording** is now a user-controlled setting in
+  Settings → Security (beside the app-lock control). It defaults to ON on
+  first install, on missing or corrupt preferences, and on new devices. ON
+  blocks screenshots, screen recordings, and the recents preview
+  (`FLAG_SECURE`); turning it ON applies immediately, and turning it OFF asks
+  for confirmation every time. While the native call is pending the toggle is
+  disabled. The Security list row now shows the truthful capture state instead
+  of a static claim.
+- Capture protection is **device-local**: restoring a backup keeps this
+  device's choice — a backup can no longer silently weaken capture protection.
+
+### Changed
+
+- Startup applies capture protection before preferences load (fail closed:
+  splash, lock screen and the first vault render are never capturable), then
+  reconciles with the stored choice once preferences load.
+
 ## [1.2.6] - 2026-12-14
 
 ### Fixed
