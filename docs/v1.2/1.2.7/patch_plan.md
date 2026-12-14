@@ -111,9 +111,9 @@ In Security, directly below the app-lock row:
 
 ## 4. Acceptance criteria
 
-- [ ] Default ON on first install / missing / corrupt preference.
-- [ ] ON/OFF behave with the exact dialog copy and busy/disabled state.
-- [ ] Native failure never persists an unprotected state.
-- [ ] Restore leaves the device's `preventScreenCapture` value untouched.
-- [ ] Static SecurityRow replaced with truthful dynamic text.
-- [ ] All three quality gates pass; device verified.
+- [x] Default ON on first install / missing / corrupt preference.
+- [x] ON/OFF behave with the exact dialog copy and busy/disabled state.
+- [x] Native failure never persists an unprotected state.
+- [x] Restore leaves the device's `preventScreenCapture` value untouched.
+- [x] Static SecurityRow replaced with truthful dynamic text.
+- [x] All three quality gates pass; device verified.

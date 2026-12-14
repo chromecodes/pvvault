@@ -43,7 +43,8 @@ docs/
 | `1.2.3` | closed — released 2026-12-14 (code 14) † | [issue](./v1.2/1.2.3/patch_issue.md) · [plan](./v1.2/1.2.3/patch_plan.md) · [fixed](./v1.2/1.2.3/patch_fixed.md) |
 | `1.2.4` | closed — released 2026-12-14 (code 15) † | [issue](./v1.2/1.2.4/patch_issue.md) · [plan](./v1.2/1.2.4/patch_plan.md) · [fixed](./v1.2/1.2.4/patch_fixed.md) |
 | `1.2.5` | closed — released 2026-12-14 (code 16) | [patch_issue](./v1.2/1.2.5/patch_issue.md) · [patch_plan](./v1.2/1.2.5/patch_plan.md) · [patch_fixed](./v1.2/1.2.5/patch_fixed.md) |
-| `1.2.6` | **open** — in progress (no `patch_fixed.md` while work runs) | [issue](./v1.2/1.2.6/patch_issue.md) · [plan](./v1.2/1.2.6/patch_plan.md) |
+| `1.2.6` | closed — released 2026-12-14 (code 17) | [issue](./v1.2/1.2.6/patch_issue.md) · [plan](./v1.2/1.2.6/patch_plan.md) · [fixed](./v1.2/1.2.6/patch_fixed.md) |
+| `1.2.7` | closed — released 2026-12-15 (code 18) | [issue](./v1.2/1.2.7/patch_issue.md) · [plan](./v1.2/1.2.7/patch_plan.md) · [fixed](./v1.2/1.2.7/patch_fixed.md) |
 
 † Backfilled on 2026-12-14: these patches predate the patch-version docs
 rule, so their folders were reconstructed from git history, `CHANGELOG.md`

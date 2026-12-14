@@ -2,7 +2,7 @@
 
 **Patch:** 1.2.7 (from 1.2.6 / `versionCode` 17)
 **Type:** feature (small, user-facing security preference)
-**Status:** in progress
+**Status:** fixed and released 2026-12-15
 **Plan:** [patch_plan.md](./patch_plan.md)
 
 ---
