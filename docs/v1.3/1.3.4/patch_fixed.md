@@ -72,20 +72,26 @@ Verified on the Nord during this patch (first 1.3.4 build, 8 MP ×4 budget):
   size budget” at the original 8 MP cap — this is what prompted raising the
   ×4 budget to 16 MP before release.
 
-Not completed in this session: a full ×4 run on the final 16 MP build. The
-phone's wireless ADB became unreachable (mDNS-advertised but connection
-refused, screen locked) before the final QA pass, despite reconnect
-attempts. The ×4 model itself is numerically validated (gate above) and the
-runtime validates input/output shapes fail-closed (a bad asset hides only
-×4 via the run error path; ×2 is unaffected as each scale loads its own
-model). First manual check after updating: open any image → Enhance
-utilities → Enhance → ×4 on a 512×768/768×768 image should run to
-“Enhanced 4×” in the status pill.
+Completed after the device reconnected, on the final 16 MP build
+(sha `66ec1c72…`, installed over the first 1.3.4 build):
 
-Capture protection was turned OFF for the drawer screenshots during this
-QA and had **not yet been restored** when the device disconnected — it
-remains OFF until re-enabled in Settings → Privacy & backup. (The 1.3.3
-session had left it ON.)
+- Drawer ×4 row now shows “Larger · slower” (eligible) for the first vault
+  image (768×768-class, 9.4 MP out ≤ 16 MP budget).
+- Full ×4 run finished: tile progress advanced 0/25 → 25/25 and the pill
+  flipped to “Enhanced 4×” (process PSS ~1.1–1.3 GB during the run, stable;
+  ~17 s/tile on the Snapdragon 765G).
+- Persistence + toggle verified: reopening the image shows “Enhanced 4×”;
+  tapping the pill switches to “Original” and back to “Enhanced 4×”.
+- Capture protection, turned OFF for QA screenshots, was restored ON at the
+  end of QA: switch checked, assurance reads “blocked”, and `adb screencap`
+  returns zero bytes. The device was left protected.
+
+The phone's wireless ADB had become unreachable mid-QA (mDNS-advertised but
+connection refused, screen locked); QA resumed once the user reconnected
+and unlocked it. The ×4 model is additionally numerically validated
+(gate above) and the runtime validates input/output shapes fail-closed
+(a bad asset surfaces as a run error; ×2 is unaffected as each scale loads
+its own model).
 
 ## 5. Build and publication
 
@@ -108,7 +114,6 @@ HEAD /pvvault/releases/PVVault-1.3.4-24.apk
 
 ## 6. Follow-ups
 
-- Run one full ×4 enhancement on-device after updating (see §4) and confirm
-  the pill reads “Enhanced 4×”; if the bundled asset fails to load on-device,
-  the drawer row surfaces the existing fail-closed notice and ×2 remains
-  usable — file a patch then.
+- None blocking. The on-device ×4 run completed during QA (see §4); if the
+  bundled asset ever fails to load on a future device, the drawer surfaces
+  the existing fail-closed notice and ×2 remains usable — file a patch then.
