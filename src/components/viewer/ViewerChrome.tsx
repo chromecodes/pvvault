@@ -7,6 +7,7 @@ import { colors, radius } from '@/lib/theme';
 import type { ViewerAction, ViewerActionId } from '@/lib/viewer-actions';
 import { MOTION } from '../motion';
 import { ViewerUtilityTray } from './ViewerUtilityTray';
+import { ViewerEnhanceScaleDrawer, type EnhanceScaleOption } from './ViewerEnhanceScaleDrawer';
 
 interface ViewerChromeProps {
   visible: boolean;
@@ -15,6 +16,10 @@ interface ViewerChromeProps {
   isFavorite: boolean;
   utilityOpen: boolean;
   utilityActions: ViewerAction[];
+  enhanceDrawerOpen: boolean;
+  enhanceOptions: EnhanceScaleOption[];
+  /** Scale of the enhanced version on screen (for the status pill), if any. */
+  enhancedScale?: number | null;
   showUtility: boolean;
   onClose: () => void;
   onFavorite: () => void;
@@ -23,6 +28,8 @@ interface ViewerChromeProps {
   onInfo: () => void;
   onToggleUtility: () => void;
   onUtilityAction: (id: ViewerActionId) => void;
+  onEnhanceScale: (scale: number) => void;
+  onCloseEnhanceDrawer: () => void;
 }
 
 /** Media-first chrome with direct favorites/share and compact utility tray. */
@@ -73,6 +80,14 @@ export function ViewerChrome(props: ViewerChromeProps) {
         <View style={styles.bottomSpacer} pointerEvents="none" />
         <ViewerIconButton icon="information-circle-outline" label="Info" onPress={props.onInfo} />
       </View>
+
+      <ViewerEnhanceScaleDrawer
+        visible={props.enhanceDrawerOpen && props.visible}
+        options={props.enhanceOptions}
+        bottom={Math.max(insets.bottom, 12) + 12 + 56}
+        onSelect={props.onEnhanceScale}
+        onClose={props.onCloseEnhanceDrawer}
+      />
     </Animated.View>
   );
 }
@@ -108,6 +123,7 @@ export function ViewerStatusPill({
   enhancing,
   progress,
   hasEnhanced,
+  enhancedScale,
   showingOriginal,
   hidden = false,
   onToggleVersion,
@@ -115,24 +131,27 @@ export function ViewerStatusPill({
   enhancing: boolean;
   progress?: string;
   hasEnhanced: boolean;
+  /** Scale of the displayed enhanced version (2 or 4), when known. */
+  enhancedScale?: number | null;
   showingOriginal: boolean;
   hidden?: boolean;
   onToggleVersion: () => void;
 }) {
   const insets = useSafeAreaInsets();
   if (hidden || (!enhancing && !hasEnhanced)) return null;
-  const label = enhancing ? 'Enhancing image' : showingOriginal ? 'Original image' : 'Enhanced 2× image';
+  const scaleLabel = `${enhancedScale ?? 2}×`;
+  const label = enhancing ? 'Enhancing image' : showingOriginal ? 'Original image' : `Enhanced ${scaleLabel} image`;
   return (
     <View style={[styles.statusPosition, { bottom: Math.max(insets.bottom, 16) + 66 }]} pointerEvents="box-none">
       <Pressable
         disabled={enhancing}
         accessibilityRole={enhancing ? undefined : 'button'}
-        accessibilityLabel={enhancing ? label : `${label}. ${showingOriginal ? 'Show enhanced 2×' : 'Show original'}`}
+        accessibilityLabel={enhancing ? label : `${label}. ${showingOriginal ? `Show enhanced ${scaleLabel}` : 'Show original'}`}
         onPress={onToggleVersion}
         style={({ pressed }) => [styles.statusPill, pressed && styles.pressed]}
       >
         <Ionicons name={enhancing ? 'sparkles' : 'swap-horizontal-outline'} size={14} color={enhancing ? colors.accent : colors.ok} />
-        <Text style={styles.statusText}>{enhancing ? progress || 'Enhancing…' : showingOriginal ? 'Original' : 'Enhanced 2×'}</Text>
+        <Text style={styles.statusText}>{enhancing ? progress || 'Enhancing…' : showingOriginal ? 'Original' : `Enhanced ${scaleLabel}`}</Text>
       </Pressable>
     </View>
   );

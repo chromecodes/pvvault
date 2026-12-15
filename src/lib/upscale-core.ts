@@ -28,6 +28,18 @@ export const UPSCALE_TILE_OUT = UPSCALE_TILE * 2; // 384
 export const UPSCALE_MAX_INPUT_PIXELS = 8_000_000;
 /** Default output budget: 4 MP × 4 B/px RGBA = 16 MB (plan §5). */
 export const UPSCALE_DEFAULT_MAX_OUTPUT_PIXELS = 4_194_304;
+/**
+ * Output budget for ×4 jobs (1.3.4): 16 MP × 4 B/px RGBA = 64 MB — covers
+ * 768×768 sources (9.4 MP out, the vault's common size) and up to 1024×1024
+ * (16.7 MP out) while the band-streaming pipeline keeps peak memory bounded
+ * by the existing memory-warning abort. ×2 keeps 4 MP.
+ */
+export const UPSCALE_X4_MAX_OUTPUT_PIXELS = 16_777_216;
+
+/** Materialized-RGBA pixel budget for a target scale. */
+export function upscaleOutputBudget(scale: number): number {
+  return scale >= 4 ? UPSCALE_X4_MAX_OUTPUT_PIXELS : UPSCALE_DEFAULT_MAX_OUTPUT_PIXELS;
+}
 
 export class UpscaleAbortedError extends Error {
   constructor() {
@@ -85,7 +97,9 @@ export interface TilePlan {
   height: number;
   tile: number;
   overlap: number;
-  /** Output (upscaled) dimensions: width·2 × height·2. */
+  /** Upscale factor for this plan (2 or 4). */
+  scale: number;
+  /** Output (upscaled) dimensions: width·scale × height·scale. */
   outWidth: number;
   outHeight: number;
   /** Tile origins, row-major (top→bottom, left→right). */
@@ -107,7 +121,8 @@ export function planTiles(
   width: number,
   height: number,
   tile: number = UPSCALE_TILE,
-  overlap: number = UPSCALE_OVERLAP
+  overlap: number = UPSCALE_OVERLAP,
+  scale: number = 2
 ): TilePlan {
   if (width <= 0 || height <= 0) throw new Error('planTiles: empty image');
   if (overlap < 1 || overlap * 2 >= tile) throw new Error('planTiles: bad overlap');
@@ -134,8 +149,9 @@ export function planTiles(
     height,
     tile,
     overlap,
-    outWidth: width * 2,
-    outHeight: height * 2,
+    scale,
+    outWidth: width * scale,
+    outHeight: height * scale,
     origins,
     cols: xs.length,
     rows: ys.length,
@@ -180,7 +196,7 @@ export function tileWeightProfile(
   col: number,
   row: number
 ): { rampX: Float32Array; rampY: Float32Array; neighbors: TileNeighbors } {
-  const t = plan.tile * 2;
+  const t = plan.tile * plan.scale;
   const originAt = (c: number, r: number): TileOrigin => plan.origins[r * plan.cols + c];
   const here = originAt(col, row);
   const neighbors: TileNeighbors = {
@@ -191,7 +207,7 @@ export function tileWeightProfile(
   };
   // Shared output band widths per side (0 = image border, no blending).
   const spanWith = (mine: number, other: number | null): number =>
-    other === null ? 0 : (plan.tile - Math.abs(other - mine)) * 2;
+    other === null ? 0 : (plan.tile - Math.abs(other - mine)) * plan.scale;
   const nearSpan = neighbors.left ? spanWith(here.x, originAt(col - 1, row).x) : 0;
   const farSpan = neighbors.right ? spanWith(here.x, originAt(col + 1, row).x) : 0;
   const topSpan = neighbors.top ? spanWith(here.y, originAt(col, row - 1).y) : 0;
@@ -356,7 +372,7 @@ export function bandOverlapRows(plan: TilePlan, row: number): number {
   if (row >= plan.rows - 1) return 0;
   const yA = plan.origins[row * plan.cols].y;
   const yB = plan.origins[(row + 1) * plan.cols].y;
-  return plan.tile * 2 - (yB - yA) * 2;
+  return plan.tile * plan.scale - (yB - yA) * plan.scale;
 }
 
 // ---------- tile input extraction ----------
@@ -478,12 +494,13 @@ export type EligibilityVerdict = 'eligible' | 'not-image' | 'unknown-dims' | 'to
  */
 export function eligibility(
   item: EligibleItem,
-  alreadyDone: (id: string) => boolean
+  alreadyDone: (id: string) => boolean,
+  scale = 2
 ): EligibilityVerdict {
   if (item.type !== 'image') return 'not-image';
   if (alreadyDone(item.id)) return 'already-done';
   if (item.width == null || item.height == null) return 'unknown-dims';
-  const cap = checkUpscaleCaps(item.width, item.height, 2);
+  const cap = checkUpscaleCaps(item.width, item.height, scale, upscaleOutputBudget(scale));
   if (!cap.ok) return 'too-large';
   return 'eligible';
 }

@@ -22,6 +22,8 @@ export interface ViewerActionContext {
   enhanceEligibility: ViewerEnhanceEligibility;
   isEnhancing: boolean;
   hasEnhanced: boolean;
+  /** Scale of the enhanced version currently displayed (2 or 4), if any. */
+  enhancedScale?: number | null;
   showingOriginal: boolean;
 }
 
@@ -80,7 +82,7 @@ export function buildViewerUtilityActions(context: ViewerActionContext): ViewerA
   if (context.hasEnhanced) {
     actions.push({
       id: 'toggle-version',
-      label: context.showingOriginal ? 'Show enhanced 2×' : 'Show original',
+      label: context.showingOriginal ? `Show enhanced ${context.enhancedScale ?? 2}×` : 'Show original',
       icon: 'swap-horizontal-outline',
       group: 'enhance',
     });

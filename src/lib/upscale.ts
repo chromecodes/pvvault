@@ -7,13 +7,14 @@ import { loadTensorflowModel, type TfliteModel } from 'react-native-fast-tflite'
 import { parseExif } from './exif';
 import { diag } from './diag-log';
 import { vaultEnhancedDir } from './vault';
-import { MODEL_ASSET } from './upscale-model-asset';
+import { MODEL_ASSET, MODEL_ASSET_X4 } from './upscale-model-asset';
 import { backgroundDelay } from './background-keepalive';
 import {
   BandAccumulator,
   UPSCALE_TILE,
-  UPSCALE_TILE_OUT,
+  UPSCALE_OVERLAP,
   UPSCALE_DEFAULT_MAX_OUTPUT_PIXELS,
+  upscaleOutputBudget,
   UpscaleAbortedError,
   UpscaleTooLargeError,
   bandOverlapRows,
@@ -57,12 +58,16 @@ const OUTPUT_JPEG_QUALITY = 92;
  */
 export const UPSCALED_DIR = vaultEnhancedDir;
 
-/** Where a finished 2× output for an item lives. */
-export function upscaledFileFor(itemId: string): File {
-  return new File(UPSCALED_DIR, `${itemId}.x2.jpg`);
+/** Where a finished output for an item lives (`<id>.x2.jpg` / `<id>.x4.jpg`). */
+export function upscaledFileFor(itemId: string, scale = 2): File {
+  return new File(UPSCALED_DIR, `${itemId}.x${scale}.jpg`);
 }
 
-let modelPromise: Promise<TfliteModel> | null = null;
+const modelPromises = new Map<number, Promise<TfliteModel>>();
+
+function modelAssetForScale(scale: number): number {
+  return scale >= 4 ? MODEL_ASSET_X4 : MODEL_ASSET;
+}
 
 function yieldToUI(): Promise<void> {
   return new Promise((resolve) => {
@@ -76,8 +81,8 @@ function yieldToUI(): Promise<void> {
  * AssetLoader rejects protocol-less release-build asset URIs — 1.0.4 lesson).
  * CPU/XNNPACK delegate only for 1.2 (locked decision — no android-gpu).
  */
-async function resolveModelSource(): Promise<{ url: string }> {
-  const asset = Asset.fromModule(MODEL_ASSET);
+async function resolveModelSource(assetModule: number): Promise<{ url: string }> {
+  const asset = Asset.fromModule(assetModule);
   if (!asset.downloaded || !asset.localUri) {
     await asset.downloadAsync();
   }
@@ -88,21 +93,27 @@ async function resolveModelSource(): Promise<{ url: string }> {
   return { url };
 }
 
-function getModel(): Promise<TfliteModel> {
+function getModel(scale = 2): Promise<TfliteModel> {
+  let modelPromise = modelPromises.get(scale);
   if (!modelPromise) {
-    modelPromise = resolveModelSource()
+    modelPromise = resolveModelSource(modelAssetForScale(scale))
       .then((source) => loadTensorflowModel(source, []))
       .then((model) => {
         const shape = model.inputs[0]?.shape;
         if (!shape || shape[1] !== UPSCALE_TILE || shape[2] !== UPSCALE_TILE) {
           throw new Error(`Unexpected upscale model input shape: ${JSON.stringify(shape)}`);
         }
+        const outShape = model.outputs[0]?.shape;
+        if (outShape && (outShape[1] !== UPSCALE_TILE * scale || outShape[2] !== UPSCALE_TILE * scale)) {
+          throw new Error(`Unexpected upscale model output shape for x${scale}: ${JSON.stringify(outShape)}`);
+        }
         return model;
       })
       .catch((e) => {
-        modelPromise = null;
+        modelPromises.delete(scale);
         throw e;
       });
+    modelPromises.set(scale, modelPromise);
   }
   return modelPromise;
 }
@@ -167,13 +178,14 @@ async function loadDecodableJpegBytes(uri: string): Promise<{ bytes: Uint8Array;
 }
 
 /**
- * Runs the full tiled 2× upscale for one image.
+ * One tiled pass at the requested scale (x2plus for ×2, x4plus for ×4 —
+ * same 192px input tiles, scale-sized outputs) from `uri` into `destFile`.
  * Throws UpscaleTooLargeError / UpscaleAbortedError; any model error
  * propagates to the caller (fail closed — the viewer keeps the original).
  */
-export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<UpscaleResult> {
+async function runTiled(uri: string, destFile: File, opts: UpscaleOptions): Promise<UpscaleResult> {
   const scale = opts.scale ?? 2;
-  if (scale !== 2) throw new Error('Only scale=2 (x2plus model) is supported in 1.2');
+  const tileOutEdge = UPSCALE_TILE * scale;
   const t0 = Date.now();
 
   // ---- caps (before any decode — the biggest memory decision) ----
@@ -205,14 +217,14 @@ export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<U
     );
   }
 
-  const model = await getModel();
-  const plan = planTiles(width, height);
+  const model = await getModel(scale);
+  const plan = planTiles(width, height, UPSCALE_TILE, UPSCALE_OVERLAP, scale);
   const tilesTotal = plan.origins.length;
   diag.info('upscale', 'run start', { id: opts.id, width, height, tiles: tilesTotal });
 
   // ---- preallocated buffers (reused across the whole loop) ----
   const tileIn = new Float32Array(UPSCALE_TILE * UPSCALE_TILE * 3);
-  const tileOut = new Float32Array(UPSCALE_TILE_OUT * UPSCALE_TILE_OUT * 3);
+  const tileOut = new Float32Array(tileOutEdge * tileOutEdge * 3);
   const outW = plan.outWidth;
   const outH = plan.outHeight;
   const rgba = new Uint8Array(outW * outH * 4); // materialized once — 16 MB @ 4 MP
@@ -228,8 +240,8 @@ export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<U
         row < plan.rows - 1
           ? bandOverlapRows(plan, row)
           : 0;
-      const bandTopOut = plan.origins[row * plan.cols].y * 2;
-      const band = new BandAccumulator(outW);
+      const bandTopOut = plan.origins[row * plan.cols].y * scale;
+      const band = new BandAccumulator(outW, tileOutEdge);
       band.begin(carry?.color ?? null, carry?.weight ?? null, carry?.rows ?? 0);
       carry = null;
 
@@ -247,12 +259,12 @@ export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<U
         tileOut.set(new Float32Array(outBytes));
 
         const { rampX, rampY } = tileWeightProfile(plan, col, row);
-        const outX = origin.x * 2 - 0; // tile output origin within the band
-        const outY = origin.y * 2 - bandTopOut;
+        const outX = origin.x * scale - 0; // tile output origin within the band
+        const outY = origin.y * scale - bandTopOut;
         // Crop the tile output to the image bounds (padding regions are
         // outside the final image and simply never finalize).
-        const tileOutW = Math.min(UPSCALE_TILE_OUT, outW - origin.x * 2);
-        const tileOutH = Math.min(UPSCALE_TILE_OUT, outH - origin.y * 2);
+        const tileOutW = Math.min(tileOutEdge, outW - origin.x * scale);
+        const tileOutH = Math.min(tileOutEdge, outH - origin.y * scale);
         band.blendTile(tileOut, outX, outY, tileOutW, tileOutH, rampX, rampY);
         tile++;
 
@@ -294,10 +306,10 @@ export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<U
 
     if (opts.shouldAbort?.()) throw new UpscaleAbortedError();
 
-    // ---- single JPEG encode → cache/upscaled/<id>.x2.jpg ----
+    // ---- single JPEG encode → destination file ----
     if (!UPSCALED_DIR.exists) UPSCALED_DIR.create({ intermediates: true, idempotent: true });
     const out = jpeg.encode({ data: rgba, width: outW, height: outH }, OUTPUT_JPEG_QUALITY);
-    const file = upscaledFileFor(opts.id);
+    const file = destFile;
     if (file.exists) file.delete();
     await file.write(new Uint8Array(out.data));
 
@@ -324,19 +336,36 @@ export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<U
   }
 }
 
+/**
+ * Upscale to the requested scale with its native model: ×2 uses
+ * Real-ESRGAN x2plus, ×4 uses Real-ESRGAN x4plus (same RRDB architecture,
+ * 192px static tiles, 768px tile outputs). Output budgets are scale-aware
+ * (see `upscaleOutputBudget`): 4 MP for ×2, 8 MP for ×4. The original is
+ * never modified. Throws UpscaleTooLargeError / UpscaleAbortedError; any
+ * model error propagates (fail closed).
+ */
+export async function upscaleImage(uri: string, opts: UpscaleOptions): Promise<UpscaleResult> {
+  const scale = opts.scale ?? 2;
+  if (scale !== 2 && scale !== 4) {
+    throw new Error(`Unsupported upscale scale ${scale} (expected 2 or 4)`);
+  }
+  const budget = opts.maxOutputPixels ?? upscaleOutputBudget(scale);
+  return runTiled(uri, upscaledFileFor(opts.id, scale), { ...opts, scale, maxOutputPixels: budget });
+}
+
 /** True when a finished output already exists (queue skip rule). */
-export function upscaledOutputExists(itemId: string): boolean {
+export function upscaledOutputExists(itemId: string, scale = 2): boolean {
   try {
-    return upscaledFileFor(itemId).exists;
+    return upscaledFileFor(itemId, scale).exists;
   } catch {
     return false;
   }
 }
 
 /** Deletes one output (best-effort — cache artifacts are disposable). */
-export function deleteUpscaledOutput(itemId: string): void {
+export function deleteUpscaledOutput(itemId: string, scale = 2): void {
   try {
-    const f = upscaledFileFor(itemId);
+    const f = upscaledFileFor(itemId, scale);
     if (f.exists) f.delete();
   } catch {}
 }

@@ -19,6 +19,7 @@ import { ViewerChrome, ViewerStatusPill } from './viewer/ViewerChrome';
 import { ViewerActionSheet } from './viewer/ViewerActionSheet';
 import { ViewerInfoSheet } from './viewer/ViewerInfoSheet';
 import { ViewerMediaPage } from './viewer/ViewerMediaPage';
+import type { EnhanceScaleOption } from './viewer/ViewerEnhanceScaleDrawer';
 
 interface ViewerProps {
   items: VaultItem[];
@@ -34,6 +35,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   const [chrome, setChrome] = useState(true);
   const [showActions, setShowActions] = useState(false);
   const [utilityOpen, setUtilityOpen] = useState(false);
+  const [enhanceDrawerOpen, setEnhanceDrawerOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const bump = useVaultStore((s) => s.bump);
   useVaultStore((s) => s.appearanceVersion);
@@ -93,6 +95,8 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
         setShowInfo(false);
       } else if (showActions) {
         setShowActions(false);
+      } else if (enhanceDrawerOpen) {
+        setEnhanceDrawerOpen(false);
       } else if (utilityOpen) {
         setUtilityOpen(false);
       } else {
@@ -102,7 +106,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
       return true;
     });
     return () => subscription.remove();
-  }, [onClose, showActions, showInfo, utilityOpen]);
+  }, [onClose, showActions, showInfo, utilityOpen, enhanceDrawerOpen]);
 
   useEffect(() => {
     diag.info('viewer', 'open', { index, items: items.length });
@@ -184,10 +188,48 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
       enhanceEligibility,
       isEnhancing,
       hasEnhanced: !!shownEnhancedUri,
+      enhancedScale: item ? upscale.displayedScale(item.id) : null,
       showingOriginal,
     }),
-    [isVideo, isFav, onUseAsSource, onMoveRequest, enhanceEligibility, isEnhancing, shownEnhancedUri, showingOriginal]
+    [isVideo, isFav, onUseAsSource, onMoveRequest, enhanceEligibility, isEnhancing, shownEnhancedUri, showingOriginal, item, upscale]
   );
+
+  const enhanceOptions = useMemo<EnhanceScaleOption[]>(() => {
+    if (!item || isVideo) return [];
+    return [2, 4].map((scale) => {
+      const busyThis = upscale.isBusy(item.id) && upscale.busyScale === scale;
+      const anyBusy = upscale.isBusy(item.id);
+      const saved = upscale.hasScale(item.id, scale);
+      const showing = saved && upscale.displayedScale(item.id) === scale && !showingOriginal;
+      if (busyThis) {
+        return {
+          scale,
+          state: 'enhancing' as const,
+          subtitle: upscale.progress ? `Tile ${upscale.progress.tile}/${upscale.progress.tiles}` : 'Enhancing…',
+        };
+      }
+      if (anyBusy) return { scale, state: 'enhancing' as const, subtitle: 'Enhancing…' };
+      if (showing) return { scale, state: 'showing' as const, subtitle: 'Showing' };
+      if (saved) return { scale, state: 'saved' as const, subtitle: 'Saved — tap to view' };
+      const elig = upscale.eligibilityFor(item, scale);
+      if (elig === 'too-large') return { scale, state: 'too-large' as const, subtitle: 'Over size budget' };
+      if (elig !== 'ready') {
+        return { scale, state: 'unavailable' as const, subtitle: elig === 'checking' ? 'Checking…' : 'Unavailable' };
+      }
+      return { scale, state: 'enhance' as const, subtitle: scale === 4 ? 'Larger · slower' : 'Standard' };
+    });
+  }, [item, isVideo, showingOriginal, upscale]);
+
+  const onEnhanceScale = (scale: number) => {
+    if (!item) return;
+    setEnhanceDrawerOpen(false);
+    if (upscale.hasScale(item.id, scale)) {
+      upscale.selectScale(item.id, scale);
+      setShowOriginal((m) => (m[item.id] ? { ...m, [item.id]: false } : m));
+    } else {
+      void upscale.run(item, scale);
+    }
+  };
 
   const onAction = (id: ViewerActionId) => {
     if (!item) return;
@@ -197,7 +239,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
       case 'share': onShare(); break;
       case 'info': setShowInfo(true); break;
       case 'similar': onUseAsSource?.(item); break;
-      case 'enhance': void upscale.run(item); break;
+      case 'enhance': setEnhanceDrawerOpen((open) => !open); break;
       case 'queue':
         void enqueueItems([item]).then((report) => {
           if (report.queued > 0) upscale.cancel();
@@ -223,6 +265,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
             setPage(event.nativeEvent.position);
             setShowActions(false);
             setUtilityOpen(false);
+            setEnhanceDrawerOpen(false);
           }}
         >
           {items.map((vaultItem, itemIndex) => {
@@ -239,6 +282,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
                   displayUriOverride={showOriginal[vaultItem.id] ? null : upscale.enhancedUri(vaultItem.id)}
                   onTap={() => {
                     if (chrome) setUtilityOpen(false);
+                    setEnhanceDrawerOpen(false);
                     setChrome((visible) => !visible);
                   }}
                   onDismissDrag={onDismissDrag}
@@ -254,6 +298,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
             enhancing={isEnhancing}
             progress={`Enhancing · tile ${upscale.progress?.tile ?? 0}/${upscale.progress?.tiles ?? '…'}`}
             hasEnhanced={!!shownEnhancedUri}
+            enhancedScale={item ? upscale.displayedScale(item.id) : null}
             showingOriginal={showingOriginal}
             hidden={utilityOpen}
             onToggleVersion={toggleVersion}
@@ -273,6 +318,10 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
           isFavorite={isFav}
           utilityOpen={utilityOpen}
           utilityActions={utilityActions}
+          enhanceDrawerOpen={enhanceDrawerOpen}
+          enhanceOptions={enhanceOptions}
+          onEnhanceScale={onEnhanceScale}
+          onCloseEnhanceDrawer={() => setEnhanceDrawerOpen(false)}
           showUtility={!isVideo}
           onClose={onClose}
           onFavorite={toggleFavorite}

@@ -9,6 +9,7 @@ import {
   applyOrientation,
   bandOverlapRows,
   checkUpscaleCaps,
+  eligibility,
   extractTile,
   inWindow,
   orientationTransform,
@@ -17,6 +18,7 @@ import {
   runnerDecision,
   seamWeight,
   tileWeightProfile,
+  upscaleOutputBudget,
   type RunnerInputs,
 } from '../upscale-core';
 
@@ -359,6 +361,73 @@ describe('checkUpscaleCaps', () => {
     expect(checkUpscaleCaps(0, 100, 2)).toEqual({ ok: false, kind: 'input' });
     expect(checkUpscaleCaps(-5, 100, 2)).toEqual({ ok: false, kind: 'input' });
     expect(checkUpscaleCaps(NaN, 100, 2)).toEqual({ ok: false, kind: 'input' });
+  });
+});
+
+describe('scale-parameterised plans and budgets (x4)', () => {
+  it('budgets 4 MP for x2 and 16 MP for x4', () => {
+    expect(upscaleOutputBudget(2)).toBe(4_194_304);
+    expect(upscaleOutputBudget(4)).toBe(16_777_216);
+  });
+
+  it('x4 plan reuses x2 input tiling with 4x output geometry', () => {
+    const p2 = planTiles(500, 300);
+    const p4 = planTiles(500, 300, UPSCALE_TILE, UPSCALE_OVERLAP, 4);
+    expect(p4.scale).toBe(4);
+    expect(p4.outWidth).toBe(2000);
+    expect(p4.outHeight).toBe(1200);
+    expect(p4.origins).toEqual(p2.origins);
+    expect(p4.cols).toBe(p2.cols);
+    expect(p4.rows).toBe(p2.rows);
+    // Interior seam ramp spans tile*scale output pixels.
+    const { rampX } = tileWeightProfile(p4, 1, 0);
+    expect(rampX.length).toBe(UPSCALE_TILE * 4);
+    // Band overlap at x4 with clamped last origin (y: 0 -> 108):
+    // tileOut 768 - 108*4 = 336 rows (normal stride would give 768-704=64).
+    expect(bandOverlapRows(p4, 0)).toBe(336);
+  });
+
+  it('eligibility is scale-aware: 512x768 and 1024x1024 fit x4 16MP budget, 1414x1414 does not', () => {
+    const small = { id: 'a', type: 'image', width: 512, height: 768 };
+    expect(eligibility(small, () => false, 2)).toBe('eligible');
+    expect(eligibility(small, () => false, 4)).toBe('eligible'); // 6.29 MP ≤ 16 MP
+    const large = { id: 'b', type: 'image', width: 1024, height: 1024 };
+    expect(eligibility(large, () => false, 2)).toBe('eligible'); // 4.19 MP ≤ 4 MP budget (exact)
+    expect(eligibility(large, () => false, 4)).toBe('eligible'); // 16.7 MP ≤ 16 MP budget (exact)
+    const huge = { id: 'c', type: 'image', width: 1414, height: 1414 };
+    expect(eligibility(huge, () => false, 4)).toBe('too-large'); // 32 MP > 16 MP
+  });
+});
+
+describe('scale-aware budgets and ×4 planning', () => {
+  it('budgets 4 MP for ×2 and 16 MP for ×4 outputs', () => {
+    expect(upscaleOutputBudget(2)).toBe(UPSCALE_DEFAULT_MAX_OUTPUT_PIXELS);
+    expect(upscaleOutputBudget(4)).toBe(16_777_216);
+  });
+
+  it('accepts a 512×768 source at ×4 within the 16 MP budget (6.3 MP out)', () => {
+    expect(checkUpscaleCaps(512, 768, 4, upscaleOutputBudget(4))).toEqual({ ok: true });
+    expect(checkUpscaleCaps(512, 768, 4, UPSCALE_DEFAULT_MAX_OUTPUT_PIXELS)).toEqual({ ok: false, kind: 'output' });
+  });
+
+  it('plans ×4 output dimensions and 768px weight ramps', () => {
+    const plan = planTiles(500, 300, UPSCALE_TILE, UPSCALE_OVERLAP, 4);
+    expect(plan.scale).toBe(4);
+    expect(plan.outWidth).toBe(2000);
+    expect(plan.outHeight).toBe(1200);
+    const { rampX, rampY } = tileWeightProfile(plan, 0, 0);
+    expect(rampX.length).toBe(768);
+    expect(rampY.length).toBe(768);
+  });
+
+  it('eligibility honours the requested scale', () => {
+    const item = { id: 'x', type: 'image', width: 512, height: 768 };
+    expect(eligibility(item, () => false, 2)).toBe('eligible');
+    expect(eligibility(item, () => false, 4)).toBe('eligible');
+    const big = { id: 'y', type: 'image', width: 1024, height: 1024 };
+    expect(eligibility(big, () => false, 4)).toBe('eligible'); // 16.7 MP ≤ 16 MP budget (exact)
+    const huge = { id: 'z', type: 'image', width: 1414, height: 1414 };
+    expect(eligibility(huge, () => false, 4)).toBe('too-large'); // 32 MP > 16 MP
   });
 });
 

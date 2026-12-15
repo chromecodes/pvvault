@@ -5,7 +5,7 @@ import { randomId } from './crypto';
 import { getDb, getSetting, setSetting } from './db';
 import { diag } from './diag-log';
 import {
-  UPSCALE_DEFAULT_MAX_OUTPUT_PIXELS,
+  upscaleOutputBudget,
   UpscaleAbortedError,
   UpscaleTooLargeError,
   eligibility,
@@ -258,7 +258,7 @@ export async function enqueueItems(items: VaultItem[], scale = 2): Promise<Enque
 
   const now = Date.now();
   for (const item of items) {
-    const verdict = eligibility(item as EligibleItem, (id) => doneKeys.has(key(id, scale)) || upscaledOutputExists(id));
+    const verdict = eligibility(item as EligibleItem, (id) => doneKeys.has(key(id, scale)) || upscaledOutputExists(id, scale), scale);
     if (verdict === 'not-image') continue;
     if (verdict === 'too-large' || verdict === 'unknown-dims') {
       report.skippedTooLarge++;
@@ -505,7 +505,7 @@ async function processJob(row: UpscaleQueueRow): Promise<void> {
   }
 
   // Output already exists (finished before a crash, or enhanced interactively) → skip.
-  if (upscaledOutputExists(row.item_id)) {
+  if (upscaledOutputExists(row.item_id, row.scale)) {
     await patchJob(row.id, { status: 'done', error: null, cancel_requested: 0, tiles_done: row.tiles_total, tiles_total: row.tiles_total });
     diag.info('upscale-queue', 'job skipped (output exists)', { jobId: row.id });
     return;
@@ -532,7 +532,8 @@ async function processJob(row: UpscaleQueueRow): Promise<void> {
   try {
     await upscaleImage(media.uri, {
       id: row.item_id,
-      maxOutputPixels: UPSCALE_DEFAULT_MAX_OUTPUT_PIXELS,
+      scale: row.scale,
+      maxOutputPixels: upscaleOutputBudget(row.scale),
       pacing: async () => {
         const t = await readThermal();
         const delay = pacingDelayMs(t.headroom ?? 1, t.batteryTempC);
@@ -669,7 +670,7 @@ async function cleanupOrphans(): Promise<void> {
     if (!UPSCALED_DIR.exists) return;
     const db = await getDb();
     const keep = await db.getAllAsync<{ id: string }>(`SELECT id FROM items`);
-    const keepIds = new Set(keep.map((r) => `${r.id}.x2.jpg`));
+    const keepIds = new Set(keep.flatMap((r) => [`${r.id}.x2.jpg`, `${r.id}.x4.jpg`]));
     for (const child of UPSCALED_DIR.list()) {
       if (!(child instanceof File)) continue;
       if (!keepIds.has(child.name)) {

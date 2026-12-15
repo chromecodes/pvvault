@@ -5,6 +5,17 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-16
+
+### Added
+- **Enhance scale drawer (×2 / ×4)** — tapping the Enhance icon in the viewer
+  utility tray now opens an inline drawer upward listing ×2 and ×4. ×4 is a
+  native Real-ESRGAN x4plus pass (new bundled fp16 TFLite model, converted
+  from the official v0.1.0 weights) with a 16 MP output budget, so a
+  512×768 source produces a 2048×3072 enhanced version. Saved scales can be
+  re-selected from the drawer to switch which version is displayed; the
+  status pill and version toggle now report the actual scale.
+
 ## [1.3.3] - 2026-12-16
 
 ### Added
