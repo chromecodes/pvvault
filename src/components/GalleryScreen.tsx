@@ -772,6 +772,9 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
       <View ref={drag.wrapRef} style={styles.listWrap} {...drag.wrapperProps}>
           <FlashList
             scrollEnabled={!drag.active}
+            showsVerticalScrollIndicator={false}
+            onContentSizeChange={(_width, height) => fastScrollRef.current?.onContentSizeChange(height)}
+            onLayout={(e) => fastScrollRef.current?.onViewportLayout(e.nativeEvent.layout.height)}
             onScroll={(e) => {
               scrollYRef.current = e.nativeEvent.contentOffset.y;
               fastScrollRef.current?.onScrollEvent(e.nativeEvent);
@@ -800,7 +803,7 @@ export function GalleryScreen({ type, title }: { type: MediaType; title: string 
                   </Text>
                   <Text style={styles.emptyText}>
                     {favOnly
-                      ? 'Tap the heart in the image viewer to add favorites.'
+                      ? 'Open the image viewer menu and choose Add to favorites.'
                       : monthFilter
                         ? 'No media was added in this month.'
                         : 'Everything you import is encrypted on this device and visible only here.'}

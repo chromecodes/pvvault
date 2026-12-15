@@ -24,7 +24,7 @@ export function ScreenHeader({
     <SafeAreaView edges={['top']} style={styles.safe}>
       <View style={styles.row}>
         {onBack ? (
-          <HeaderIconButton icon="arrow-back" onPress={onBack} />
+          <HeaderIconButton icon="arrow-back" accessibilityLabel="Back" onPress={onBack} />
         ) : null}
         <Animated.View style={[styles.titleWrap, titleMotion]}>
           <Text numberOfLines={1} style={styles.title}>
@@ -48,19 +48,21 @@ export function HeaderIconButton({
   color = colors.text,
   size = 22,
   round = false,
+  accessibilityLabel,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   onPress: () => void;
   color?: string;
   size?: number;
   round?: boolean;
+  accessibilityLabel?: string;
 }) {
   return (
     <MotionPressable
       hitSlop={10}
       onPress={onPress}
       style={[styles.iconBtn, round && styles.iconBtnRound]}
-      accessibilityLabel={String(icon)}
+      accessibilityLabel={accessibilityLabel ?? String(icon)}
     >
       <Ionicons name={icon} size={size} color={color} />
     </MotionPressable>

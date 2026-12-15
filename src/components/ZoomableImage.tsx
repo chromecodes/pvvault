@@ -75,6 +75,14 @@ export function ZoomableImage({
   // centroid-based, so a finger landing/lifting would teleport the image.
   const pan = Gesture.Pan()
     .minDistance(6)
+    // At 1× this handler must fail immediately so native PagerView owns
+    // horizontal page swipes. Manual activation lets zoomed pan work without
+    // putting a failOffsetX cap on horizontal panning while zoomed.
+    .manualActivation(true)
+    .onTouchesMove((_e, manager) => {
+      if (scale.value > 1) manager.activate();
+      else manager.fail();
+    })
     .onStart((e) => {
       lastPanX.value = 0;
       lastPanY.value = 0;

@@ -16,6 +16,8 @@ export interface ThemePalette {
   accent: string;
   accentBright: string;
   accentDim: string;
+  /** Readable foreground for filled accent buttons. */
+  onAccent: string;
   danger: string;
   dangerDim: string;
   ok: string;
@@ -35,6 +37,7 @@ const BASE_COLORS: ThemePalette = {
   accent: '#8B7CFF',
   accentBright: '#A79BFF',
   accentDim: '#3A3457',
+  onAccent: '#080B10',
   danger: '#F87171',
   dangerDim: '#4A2530',
   ok: '#4ADE80',

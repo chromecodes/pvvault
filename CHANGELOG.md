@@ -5,6 +5,33 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-15
+
+### Added
+- **Minimalist media viewer** — Favorite and Share sit beside the hamburger at
+  the top right, Info floats at the bottom right, and a bottom-left utility
+  anchor opens a compact horizontal tray of Enhance actions. The hamburger keeps
+  Similar, Move, and Delete. Controls are safe-area aware over full-bleed media;
+  enhancement progress and original/enhanced switching use a quiet status pill,
+  and the metadata sheet has larger accessible controls and spacing.
+- **Redesigned Settings** — a compact vault overview leads to Appearance,
+  Library & stories, Enhance, Privacy & backup, and System & about screens.
+  Shared rows and controls provide consistent spacing, accessibility states,
+  larger touch targets, and readable accent-button foregrounds across themes.
+
+### Changed
+- The 1.2.7 **Prevent screenshots & recording** control moved into Settings →
+  Privacy & backup without changing its secure startup, persistence, or
+  device-local backup/restore behavior. Backup restore now also rehydrates the
+  other restored preferences immediately.
+
+### Fixed
+- Horizontal image paging works at base zoom: the zoom-pan gesture now activates
+  only above 1× instead of consuming swipes intended for `PagerView`.
+- The gallery fast scrollbar now updates its thumb size and travel from actual
+  list/content layouts, maps drags through the full list, keeps its date bubble
+  with the thumb, and supports accessibility increment/decrement actions.
+
 ## [1.2.7] - 2026-12-15
 
 ### Added
