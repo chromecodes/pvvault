@@ -82,9 +82,10 @@ model). First manual check after updating: open any image → Enhance
 utilities → Enhance → ×4 on a 512×768/768×768 image should run to
 “Enhanced 4×” in the status pill.
 
-Capture protection was turned OFF only for the drawer screenshots and had
-already been restored ON in the 1.3.3 session; no capture-state change was
-made by this patch's QA.
+Capture protection was turned OFF for the drawer screenshots during this
+QA and had **not yet been restored** when the device disconnected — it
+remains OFF until re-enabled in Settings → Privacy & backup. (The 1.3.3
+session had left it ON.)
 
 ## 5. Build and publication
 
