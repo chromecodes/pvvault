@@ -5,6 +5,16 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-16
+
+### Fixed
+- **Fast scrollbar stays in fast mode for the whole hold** — 1.3.1 switched
+  to a slow 1:1 pan mode when the dragging finger moved towards the centre
+  of the screen, which felt restricted. The rebuild's centre hand-over is
+  removed: holding anywhere on the scrollbar fast-scrolls proportionally to
+  the finger's movement wherever it goes, until release. Delta tracking (no
+  snap-to-end) and the horizontal month bubble are unchanged.
+
 ## [1.3.1] - 2026-12-16
 
 ### Fixed
