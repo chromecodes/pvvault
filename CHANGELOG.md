@@ -5,6 +5,22 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-16
+
+### Added
+- **Viewer preloads neighbouring images** — the previous and next images are
+  prefetched into the image cache (respecting each neighbour's
+  original/enhanced choice) so paging shows them already decoded instead of
+  flashing blank.
+
+### Fixed
+- **Normal gallery scrolling was damped to about half speed** (a slow
+  full-screen swipe moved the list far less than the finger). The fast
+  scroller echoed a frame-old `scrollToOffset` back to the list on every
+  native scroll event, fighting the user's scroll and its momentum. It now
+  writes offsets only while the scrollbar itself is being held; thumb
+  tracking during normal scrolling is unchanged.
+
 ## [1.3.2] - 2026-12-16
 
 ### Fixed

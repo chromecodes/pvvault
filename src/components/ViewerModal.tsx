@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, BackHandler, Modal, StyleSheet, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
+import { Image as ExpoImage } from 'expo-image';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import PagerView from 'react-native-pager-view';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -54,6 +55,27 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
     if (!item) return;
     setShowOriginal((current) => ({ ...current, [item.id]: !showingOriginal }));
   };
+  // Warm the image cache for the previous/next pages so paging shows them
+  // already decoded instead of on a blank flash. Each neighbour uses the
+  // same original/enhanced choice the pager would render for it.
+  const lastPrefetchKey = useRef('');
+  useEffect(() => {
+    const uris: string[] = [];
+    for (const neighbourIndex of [page - 1, page + 1]) {
+      const neighbour = items[neighbourIndex];
+      if (!neighbour || neighbour.type === 'video') continue;
+      uris.push(
+        showOriginal[neighbour.id]
+          ? mediaFileFor(neighbour).uri
+          : (upscale.enhancedUri(neighbour.id) ?? mediaFileFor(neighbour).uri),
+      );
+    }
+    const key = uris.join('|');
+    if (!key || key === lastPrefetchKey.current) return;
+    lastPrefetchKey.current = key;
+    ExpoImage.prefetch(uris).catch(() => undefined);
+  }, [page, items, showOriginal, upscale]);
+
   const toggleFavorite = () => {
     if (!item) return;
     const next = !isFav;

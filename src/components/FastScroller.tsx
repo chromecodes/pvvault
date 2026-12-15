@@ -119,8 +119,13 @@ export const FastScroller = forwardRef<FastScrollerHandle, FastScrollerProps>(
           ? nextPercent
           : previous
       ));
+      // Only a scrollbar hold may write scroll offsets. Echoing the offset
+      // back on every native scroll event pulled the list to a frame-old
+      // position each frame and cancelled normal scrolling (a 400px slow
+      // swipe moved the list ~54px in device QA).
+      if (!fromDrag) return;
       queueScroll(clamped * maxOffset());
-      if (fromDrag && items.length > 0) {
+      if (items.length > 0) {
         const index = fastScrollItemIndex(clamped, items.length);
         const label = monthLabel(items[index]?.date_taken ?? items[index]?.date_added);
         setBubble((previous) => (previous === label ? previous : label));
