@@ -5,6 +5,7 @@ import { File } from 'expo-file-system';
 import { mediaFileFor, vaultStoryVideosDir } from './vault';
 import { updateKeepAlive, withKeepAlive } from './background-keepalive';
 import { waitForMemoryHeadroom } from './memory-limiter';
+import { getCacheLimitBytes } from './storage-usage';
 import type { Story, StoryFit } from './types';
 
 const Native = requireNativeModule('StoryEncoder') as {
@@ -36,20 +37,24 @@ export interface StoryVideoOpts {
  * the vault without bound.
  */
 const outDir = vaultStoryVideosDir;
-const MAX_STORY_VIDEO_BYTES = 1024 * 1024 * 1024; // 1 GiB
 
-/** Deletes oldest encodes until the directory fits the cap (never `keepKey`). */
-function pruneStoryVideos(keepKey: string): void {
+/**
+ * Deletes oldest encodes until the directory fits the user's cache limit
+ * (Settings → Storage; 0 = unlimited, never prunes). Never `keepKey`.
+ */
+async function pruneStoryVideos(keepKey: string): Promise<void> {
   try {
     if (!outDir.exists) return;
+    const limit = await getCacheLimitBytes();
+    if (limit <= 0) return;
     const files = outDir
       .list()
       .filter((e): e is File => e instanceof File && e.name.endsWith('.mp4'));
     let total = files.reduce((n, f) => n + (f.size || 0), 0);
-    if (total <= MAX_STORY_VIDEO_BYTES) return;
+    if (total <= limit) return;
     files.sort((a, b) => (a.lastModified ?? 0) - (b.lastModified ?? 0));
     for (const file of files) {
-      if (total <= MAX_STORY_VIDEO_BYTES) break;
+      if (total <= limit) break;
       if (file.name === `${keepKey}.mp4`) continue;
       const size = file.size || 0;
       try {
@@ -143,6 +148,6 @@ async function encodeStoryVideo(story: Story, capped: StoryVideoOpts, key: strin
     sub?.remove();
   }
   if (!out.exists) throw new Error('Encoder produced no file');
-  pruneStoryVideos(key);
+  await pruneStoryVideos(key);
   return out.uri;
 }

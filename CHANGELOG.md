@@ -5,6 +5,18 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-16
+
+### Added
+- **Storage settings section** — Settings now has a dedicated Storage screen
+  showing device free space, image and video sizes, enhanced-version and
+  thumbnail sizes, story cache and other cache sizes. Story and other caches
+  can be cleared from the screen (with confirmation), and a managed cache
+  limit (256 MB – 2 GB or unlimited) caps story videos + other cache combined,
+  enforced oldest-first at launch, after story encodes, and when changed.
+  Originals and enhanced versions are never touched by cache clearing or the
+  limiter.
+
 ## [1.3.4] - 2026-12-16
 
 ### Added

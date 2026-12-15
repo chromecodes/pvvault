@@ -18,7 +18,7 @@ export const LEGACY_SETTINGS_AREAS = [
 export type LegacySettingsArea = (typeof LEGACY_SETTINGS_AREAS)[number];
 
 export interface SettingsDestination {
-  id: 'appearance' | 'library' | 'enhance' | 'privacy' | 'system';
+  id: 'appearance' | 'library' | 'enhance' | 'privacy' | 'storage' | 'system';
   title: string;
   subtitle: string;
   icon: keyof typeof Ionicons.glyphMap;
@@ -44,6 +44,10 @@ export const SETTINGS_DESTINATIONS: readonly SettingsDestination[] = [
   {
     id: 'privacy', title: 'Privacy & backup', subtitle: 'App lock, capture privacy and vault data', icon: 'shield-checkmark-outline',
     route: '/settings/privacy', group: 'Protection', areas: ['security', 'backup', 'danger-zone'],
+  },
+  {
+    id: 'storage', title: 'Storage', subtitle: 'Space, caches & cache limit', icon: 'server-outline',
+    route: '/settings/storage', group: 'App', areas: [],
   },
   {
     id: 'system', title: 'System & about', subtitle: 'Updates, background work & diagnostics', icon: 'settings-outline',

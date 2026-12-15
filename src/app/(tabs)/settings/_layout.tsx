@@ -18,6 +18,7 @@ export default function SettingsLayout() {
       <Stack.Screen name="library" options={{ title: 'Library & stories' }} />
       <Stack.Screen name="enhance" options={{ title: 'Enhance' }} />
       <Stack.Screen name="privacy" options={{ title: 'Privacy & backup' }} />
+      <Stack.Screen name="storage" options={{ title: 'Storage' }} />
       <Stack.Screen name="system" options={{ title: 'System & about' }} />
     </Stack>
   );

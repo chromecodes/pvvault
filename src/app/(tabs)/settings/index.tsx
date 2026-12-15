@@ -14,7 +14,7 @@ const GROUPS: { title: SettingsDestination['group']; ids: SettingsDestination['i
   { title: 'Personalize', ids: ['appearance'] },
   { title: 'Library', ids: ['library', 'enhance'] },
   { title: 'Protection', ids: ['privacy'] },
-  { title: 'App', ids: ['system'] },
+  { title: 'App', ids: ['storage', 'system'] },
 ];
 
 export default function SettingsOverview() {

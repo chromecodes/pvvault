@@ -15,7 +15,7 @@ describe('Settings navigation inventory', () => {
 
   it('keeps all five planned destinations', () => {
     expect(SETTINGS_DESTINATIONS.map((item) => item.id)).toEqual([
-      'appearance', 'library', 'enhance', 'privacy', 'system',
+      'appearance', 'library', 'enhance', 'privacy', 'storage', 'system',
     ]);
   });
 });
