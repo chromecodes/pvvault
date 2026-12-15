@@ -5,6 +5,19 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-16
+
+### Fixed
+- **Gallery fast scrollbar rebuilt** — the previous component captured any
+  vertical drag near the right edge and mapped the finger's absolute position,
+  so drifting off the rail snapped the list to the end and centre-of-screen
+  swipes after grabbing the thumb did not scroll naturally. The new scroller
+  captures only direct thumb grabs, tracks the finger's delta (never its
+  absolute position), hands over to natural 1:1 pan scrolling when the pointer
+  moves from the rail towards the centre, and leaves every other touch to the
+  list. The month bubble is now a horizontal pill beside the thumb instead of
+  vertically squeezed text.
+
 ## [1.3.0] - 2026-12-15
 
 ### Added
