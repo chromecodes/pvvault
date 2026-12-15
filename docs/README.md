@@ -62,3 +62,6 @@ patch's own work per the rule (highest closed patch + 1).
   `execution-plan-queue.md` and `phase-1/3-notes.md` (feature execution
   artifacts, written before the rule) — these are feature docs, not patch
   docs, and stay put. Patch releases live in `docs/v1.2/<X.Y.Z>/`.
+- `docs/v1.3/` — minimalist image viewer with hamburger action sheet and the
+  Settings UI redesign. The **1.3.0 feature plan** is `plan.md`; it supersedes
+  the old tentative device-to-device-share version assignment.
