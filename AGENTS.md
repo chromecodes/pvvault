@@ -110,8 +110,9 @@ PVVault ships signed release APKs locally via Gradle and distributes them over T
 Signing credentials live outside the repo in `~/.gradle/gradle.properties` (`PVVAULT_STORE_FILE`, `PVVAULT_STORE_PASSWORD`, `PVVAULT_KEY_ALIAS`, `PVVAULT_KEY_PASSWORD`) pointing to `~/.config/pvvault/keys/pvvault-release.p12`. `plugins/with-release-signing.js` fails release tasks if the keystore is missing so builds never fall back to `debug.keystore`.
 
 Build rules (4 GiB scope, exact command, heap budget): see
-[`docs/build-rules.md`](docs/build-rules.md) — follow it exactly; plain
-`npm run build:release` only on an idle host.
+[`rules/build-rules.md`](rules/build-rules.md) — follow it exactly; plain
+`npm run build:release` only on an idle host. Publishing (atomic Tailscale
+flow): [`rules/deployment.md`](rules/deployment.md).
 
 - Do **not** narrow `reactNativeArchitectures` in `android/gradle.properties`; `npm run build:release` passes `-PreactNativeArchitectures=arm64-v8a` on the CLI while keeping `x86_64` working for `npx expo run:android`.
 - Verify the APK signature and output before publishing:

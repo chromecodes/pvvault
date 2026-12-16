@@ -155,8 +155,9 @@ narrow `reactNativeArchitectures` inside `gradle.properties` permanently:
 that would break `expo run:android` against x86_64 emulators, which rely on
 the all-ABI default.
 
-> **Build resource rules:** see [`../build-rules.md`](../build-rules.md)
-> (4 GiB scoped build command and heap budget). Follow those exactly.
+> **Build & deployment rules:** see [`../../rules/build-rules.md`](../../rules/build-rules.md)
+> (4 GiB scoped build) and [`../../rules/deployment.md`](../../rules/deployment.md)
+> (Tailscale publish rule). Follow those exactly.
 
 Raise the cap only by explicit operator instruction, and only when no
 other heavy process is running.
