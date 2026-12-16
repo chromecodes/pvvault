@@ -94,7 +94,9 @@ class AdjustedVideoView(context: Context, appContext: AppContext) : ExpoView(con
   private var inputSurfaceTexture: SurfaceTexture? = null
   private var inputSurface: Surface? = null
   private var outputSurfaceTexture: SurfaceTexture? = null
-  private var program = AdjustmentProgram()
+  // Shader compilation requires the GL thread's current EGL context. Keeping
+  // this nullable prevents any GL work in the view constructor on the UI thread.
+  private var program: AdjustmentProgram? = null
   private var videoW = 0
   private var videoH = 0
   private var viewW = 0
@@ -124,7 +126,8 @@ class AdjustedVideoView(context: Context, appContext: AppContext) : ExpoView(con
     val loadControl = DefaultLoadControl.Builder()
       .setBufferDurationsMs(
         (bufferSec.coerceIn(5, 120) * 1000), (bufferSec.coerceIn(5, 120) * 1000),
-        DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
       )
       .build()
     val p = ExoPlayer.Builder(context)
@@ -215,20 +218,9 @@ class AdjustedVideoView(context: Context, appContext: AppContext) : ExpoView(con
   private fun initGl(outSurface: SurfaceTexture, width: Int, height: Int) {
     if (released) return
     try {
-      // Input OES texture fed by the decoder.
-      val texIds = IntArray(1)
-      GLES20.glGenTextures(1, texIds, 0)
-      inputTexture = texIds[0]
-      GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, inputTexture)
-      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-      val ist = SurfaceTexture(inputTexture)
-      ist.setOnFrameAvailableListener { requestDraw() }
-      inputSurfaceTexture = ist
-      inputSurface = Surface(ist)
-
+      // EGL first: every GL call below (texture gen, shader compile) needs a
+      // current context on this thread. (Creating the OES texture before
+      // eglMakeCurrent silently produced texture 0 -> black frames.)
       eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
       val version = IntArray(2)
       check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "eglInitialize failed" }
@@ -247,6 +239,20 @@ class AdjustedVideoView(context: Context, appContext: AppContext) : ExpoView(con
       check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
       check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) { "eglMakeCurrent failed" }
       program = AdjustmentProgram()
+
+      // Input OES texture fed by the decoder (context is current now).
+      val texIds = IntArray(1)
+      GLES20.glGenTextures(1, texIds, 0)
+      inputTexture = texIds[0]
+      GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, inputTexture)
+      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+      val ist = SurfaceTexture(inputTexture)
+      ist.setOnFrameAvailableListener({ requestDraw() }, glHandler)
+      inputSurfaceTexture = ist
+      inputSurface = Surface(ist)
 
       if (player == null) player = buildPlayer()
       player?.setVideoSurface(inputSurface)
@@ -280,7 +286,7 @@ class AdjustedVideoView(context: Context, appContext: AppContext) : ExpoView(con
       val imgAR = if (videoH > 0) videoW.toFloat() / videoH else 16f / 9f
       val viewAR = w.toFloat() / h
       val (verts, uv) = quadForFit(contentFit, imgAR, viewAR)
-      program.draw(verts, uv, texMatrix, brightness, contrast, saturation, warmth)
+      program?.draw(verts, uv, texMatrix, brightness, contrast, saturation, warmth)
       EGL14.eglSwapBuffers(eglDisplay, eglSurface)
     } catch (_: Throwable) {
       // Decoder surface torn down mid-draw; next frame recovers.
@@ -300,6 +306,7 @@ class AdjustedVideoView(context: Context, appContext: AppContext) : ExpoView(con
       }
       eglSurface = EGL14.EGL_NO_SURFACE; eglContext = EGL14.EGL_NO_CONTEXT
       outputSurfaceTexture = null
+      program = null
     } catch (_: Throwable) { }
   }
 
@@ -361,10 +368,10 @@ private class AdjustmentProgram {
       }
     """.trimIndent()
     val fs = """
-      #extension GL_OES_texture_2d_from_external_texture : require
+      #extension GL_OES_EGL_image_external : require
       precision mediump float;
       varying vec2 vUV;
-      uniform sampler2D uTex;
+      uniform samplerExternalOES uTex;
       uniform float uBrightness;
       uniform float uContrast;
       uniform float uSaturation;

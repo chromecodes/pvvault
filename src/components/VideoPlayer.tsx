@@ -481,9 +481,10 @@ export function VideoPlayer({ item, isActive, chromeVisible = true, onToggleChro
 
   return (
     <View style={styles.root}>
-      <GestureDetector gesture={gesture}>
-        <View style={styles.stage} onLayout={(e) => setStageSize(e.nativeEvent.layout)}>
-          <View style={stageRatio ? { width: stageRect.width, height: stageRect.height, overflow: 'hidden' } : { width: '100%', height: '100%', overflow: 'hidden' }}>
+      <View style={styles.stage} onLayout={(e) => setStageSize(e.nativeEvent.layout)}>
+        <GestureDetector gesture={gesture}>
+          <View style={[styles.fill, styles.stage]}>
+            <View style={stageRatio ? { width: stageRect.width, height: stageRect.height, overflow: 'hidden' } : { width: '100%', height: '100%', overflow: 'hidden' }}>
             <Animated.View style={[styles.fill, videoStyle]}>
               {useGl && AdjustedVideoView ? (
                 <AdjustedVideoView
@@ -516,7 +517,9 @@ export function VideoPlayer({ item, isActive, chromeVisible = true, onToggleChro
                 />
               )}
             </Animated.View>
+            </View>
           </View>
+        </GestureDetector>
 
           <Animated.View pointerEvents="none" style={[styles.fill, styles.dim, dimStyle]} />
 
@@ -623,8 +626,7 @@ export function VideoPlayer({ item, isActive, chromeVisible = true, onToggleChro
               </View>
             </View>
           ) : null}
-        </View>
-      </GestureDetector>
+      </View>
     </View>
   );
 }

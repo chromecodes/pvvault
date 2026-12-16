@@ -5,6 +5,13 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-17
+
+### Fixed
+- **Adjusted videos no longer open black** — the native adjustment renderer now
+  creates its shaders and decoder texture only after the GL context is ready,
+  uses the correct external-video sampler, and delivers frames on the GL thread.
+
 ## [1.4.0] - 2026-12-16
 
 ### Added
