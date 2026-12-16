@@ -76,6 +76,9 @@ export const vaultEnhancedDir = new Directory(vaultDir, 'enhanced');
 export const vaultStoryVideosDir = new Directory(vaultDir, 'story-videos');
 /** Queued import archives — durable: Android may clear the cache dir at will. */
 export const vaultQueueSrcDir = new Directory(vaultDir, 'queue-src');
+/** 1.4.2 derived videos (`derived/<itemId>.adj.mp4`) — transcoded copies with
+ * adjustments baked in / codec converted; originals are never modified. */
+export const vaultDerivedDir = new Directory(vaultDir, 'derived');
 
 export function ensureVaultDirs(): void {
   for (const dir of [
@@ -85,6 +88,7 @@ export function ensureVaultDirs(): void {
     vaultEnhancedDir,
     vaultStoryVideosDir,
     vaultQueueSrcDir,
+    vaultDerivedDir,
   ]) {
     if (!dir.exists) {
       dir.create({ intermediates: true, idempotent: true });
@@ -652,6 +656,11 @@ export async function deleteItemFiles(items: VaultItem[]): Promise<void> {
     try {
       const enh = new File(vaultEnhancedDir, `${item.id}.x2.jpg`);
       if (enh.exists) enh.delete();
+    } catch {}
+    // The 1.4.2 derived (transcoded/adjusted) copy goes with its item too.
+    try {
+      const adj = new File(vaultDerivedDir, `${item.id}.adj.mp4`);
+      if (adj.exists) adj.delete();
     } catch {}
   }
 }

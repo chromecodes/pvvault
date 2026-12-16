@@ -3,6 +3,10 @@
 How release builds ship via the Tailscale server. Build constraints:
 [`build-rules.md`](./build-rules.md). Follow exactly.
 
+Read this file **only** when the task actually versions, prebuilds,
+builds, signs, or publishes a release. Ordinary bug fixes and features do
+not need it (see the routing table in `AGENTS.md`).
+
 ## Server facts (fixed)
 
 - Publisher: `scripts/serve-update.mjs` as the linger-enabled user service
@@ -16,6 +20,34 @@ How release builds ship via the Tailscale server. Build constraints:
   are extracted from `CHANGELOG.md` by version name — no changelog section,
   no release notes.
 
+## Version rules & pre-release checklist (moved from AGENTS.md)
+
+Follow the Version Name (`MAJOR.MINOR.PATCH`) & `versionCode` rules:
+
+- **Major update (`X.0.0`)**: breaking changes, incompatible vault/backup schema changes, or major architectural overhaul (resets minor & patch to `0`).
+- **Feature added (`X.Y.0`)**: new backwards-compatible user-facing feature (e.g. `1.1.0` search, `1.2.0` upscaling; resets patch to `0`).
+- **Patch work (`X.Y.Z`)**: bug fixes, performance/stability fixes, or small improvements on the current feature line (e.g. `1.2.1` → `1.2.4`).
+- **`expo.android.versionCode`**: strictly increasing integer (`+1` on **every** release APK, e.g. `15` → `16`). **Never** reset `versionCode` on a major or minor bump—Android refuses to install upgrades unless `versionCode` increases.
+- **`expo.runtimeVersion`**: update to match `expo.version` whenever native modules/code/config change (or on each release).
+- Update **`app.json`** (`expo.version`, `expo.android.versionCode`, `expo.runtimeVersion`), **`package.json`** (`"version"` matching `expo.version`), and **`CHANGELOG.md`** (`## [<version>] - YYYY-MM-DD`, from which `scripts/serve-update.mjs` extracts release notes automatically).
+- Release APK filename convention: `PVVault-<versionName>-<versionCode>.apk`.
+
+Quality gates (must all pass before building): `npx tsc --noEmit`,
+`npx expo lint`, `npx vitest run`. (See the Native Prebuild Policy below
+for when to run prebuild at all.)
+
+## Native prebuild policy (only use `--clean` when necessary)
+
+`npx expo prebuild --platform android --clean` deletes `android/` (`.cxx/`, `.gradle/`, `build/`), forcing a slow full C++ NDK/Codegen/R8 rebuild across all 4 ABIs. **Do NOT run `--clean` by default.**
+
+- **Only `src/` / `assets/` / `modules/*/android/` edits (no `app.json` change):** skip `prebuild` completely and build only via the scoped command in [`build-rules.md`](./build-rules.md) (`npm run build:release` inside the 4 GiB scope; plain invocation only on an idle host).
+- **Standard release version bump (`app.json` `version` / `versionCode` / `runtimeVersion`):** run `npx expo prebuild --platform android` (**without `--clean`**) to sync `build.gradle` and `strings.xml` while keeping C++/Gradle caches intact, then build via [`build-rules.md`](./build-rules.md) as above.
+- **Run `npx expo prebuild --platform android --clean` ONLY when:**
+  1. Adding, removing, or upgrading native npm packages or `modules/*`
+  2. Modifying or removing `plugins/*.js`, Android permissions, or `extra.cleartextHttpHosts`
+  3. Upgrading Expo SDK / React Native
+  4. Recovering from stale or broken native/CMake/Gradle build state
+
 ## Rules
 
 1. **Versions first.** Bump `expo.version` + `package.json` version,
@@ -25,7 +57,7 @@ How release builds ship via the Tailscale server. Build constraints:
    section before publishing.
 2. **Gates before build.** `npx tsc --noEmit`, `npx expo lint`,
    `npx vitest run` must pass. Sync native metadata without `--clean`
-   unless the AGENTS prebuild policy says otherwise.
+   unless the Native Prebuild Policy above says otherwise.
 3. **Build only via [`build-rules.md`](./build-rules.md)** — the 4 GiB
    systemd-scoped command, single worker. Never two builds at once.
 4. **Verify the signature** before publishing anything:

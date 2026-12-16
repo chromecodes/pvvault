@@ -23,6 +23,7 @@ import {
 } from '@/lib/background-keepalive';
 import { waitForMemoryHeadroom } from '@/lib/memory-limiter';
 import type { VaultItem } from '@/lib/types';
+import { getImageSettings } from '@/lib/media-settings';
 
 /**
  * Viewer Enhance controller (v1.2 phase 2).
@@ -92,11 +93,23 @@ export function useUpscale() {
           }
         }
         if (alive && Object.keys(foundScales).length > 0) {
+          // 1.4.0: the Image setting picks the first-shown preserved scale
+          // (Highest = previous behaviour) unless the user already picked
+          // one in the drawer this session.
+          const pref = (await getImageSettings().catch(() => null))?.enhancedDisplay ?? 'highest';
+          const pickScale = (scales: number[]): number | null => {
+            if (pref === 'original') return null;
+            if (pref === 'x2') return scales.includes(2) ? 2 : Math.max(...scales);
+            if (pref === 'x4') return scales.includes(4) ? 4 : Math.max(...scales);
+            return Math.max(...scales);
+          };
           setAvailableScales((m) => ({ ...foundScales, ...m }));
           setEnhanced((m) => {
             const next = { ...m };
             for (const [id, scales] of Object.entries(foundScales)) {
-              if (!(id in next)) next[id] = upscaledFileFor(id, Math.max(...scales)).uri;
+              if (id in next) continue;
+              const scale = pickScale(scales);
+              if (scale != null) next[id] = upscaledFileFor(id, scale).uri;
             }
             return next;
           });

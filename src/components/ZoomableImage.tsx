@@ -20,12 +20,17 @@ export function ZoomableImage({
   onTap,
   onDismissDrag,
   onDismissEnd,
+  maxZoom = 5,
+  contentFit = 'contain',
 }: {
   uri: string;
   style?: StyleProp<ViewStyle>;
   onTap?: () => void;
   onDismissDrag?: (dy: number) => void;
   onDismissEnd?: (dy: number, vy: number) => void;
+  /** 1.4.0 Image setting cap; default preserves the pre-1.4 behaviour. */
+  maxZoom?: number;
+  contentFit?: 'contain' | 'cover';
 }) {
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
@@ -57,7 +62,7 @@ export function ZoomableImage({
       savedScale.value = scale.value;
     })
     .onUpdate((e) => {
-      const next = clamp(savedScale.value * e.scale, 1, 5);
+      const next = clamp(savedScale.value * e.scale, 1, maxZoom);
       const k = next / scale.value;
       const fx = e.focalX - viewW.value / 2;
       const fy = e.focalY - viewH.value / 2;
@@ -168,7 +173,7 @@ export function ZoomableImage({
           <Image
             source={{ uri }}
             style={StyleSheet.absoluteFill}
-            contentFit="contain"
+            contentFit={contentFit}
             recyclingKey={uri}
             transition={100}
           />

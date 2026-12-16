@@ -4,8 +4,9 @@
 # android/gradle.properties builds all ABIs (armeabi-v7a,arm64-v8a,x86,x86_64)
 # so `expo run:android` works on emulators; that yields a ~228 MiB universal
 # APK. A -PreactNativeArchitectures override on the command line wins over
-# gradle.properties without changing the emulator dev flow. See
-# docs/v1.0/deployment-and-updates.md §2.4 ("Release ABI selection").
+# gradle.properties without changing the emulator dev flow. Release
+# builds run only via the 4 GiB scoped command in rules/build-rules.md;
+# publishing follows rules/deployment.md.
 #
 # Usage: scripts/build-release-apk.sh [abi] [extra gradle args...]
 #   abi defaults to arm64-v8a; pass x86_64 for an emulator release build.

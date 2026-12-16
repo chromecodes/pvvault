@@ -13,6 +13,7 @@ import { diag } from '@/lib/diag-log';
 import { colors, radius, createThemedStyles } from '@/lib/theme';
 import type { VaultItem } from '@/lib/types';
 import { enqueueItems } from '@/lib/upscale-queue';
+import { useImageSettings, useVideoSettings } from '@/lib/media-settings';
 import { useUpscale, type EnhanceEligibility } from '@/hooks/useUpscale';
 import { buildViewerActions, buildViewerUtilityActions, type ViewerActionId } from '@/lib/viewer-actions';
 import { ViewerChrome, ViewerStatusPill } from './viewer/ViewerChrome';
@@ -62,14 +63,17 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   }, [chrome]);
   const showChrome = useCallback(() => setChrome(true), []);
 
-  // Videos: overlays (share/favorite/close/menu/info + player controls)
-  // auto-hide after 3s idle; any tap brings them back. Images keep their
-  // tap-to-toggle behaviour with no timer.
+  // 1.4.0: chrome auto-hide is a setting — videos use the Video setting
+  // (default 3s), images the Image setting (default Never, the 1.3.0
+  // tap-to-toggle behaviour). Any tap brings chrome back.
+  const videoSettings = useVideoSettings();
+  const imageSettings = useImageSettings();
+  const chromeAutoHideSec = isVideo ? videoSettings.controlsAutoHideSec : imageSettings.chromeAutoHideSec;
   useEffect(() => {
-    if (!isVideo || !chrome || showActions || showInfo || utilityOpen || enhanceDrawerOpen) return;
-    const t = setTimeout(() => setChrome(false), 3000);
+    if (!chrome || chromeAutoHideSec <= 0 || showActions || showInfo || utilityOpen || enhanceDrawerOpen) return;
+    const t = setTimeout(() => setChrome(false), chromeAutoHideSec * 1000);
     return () => clearTimeout(t);
-  }, [isVideo, chrome, showActions, showInfo, utilityOpen, enhanceDrawerOpen, page]);
+  }, [chrome, chromeAutoHideSec, showActions, showInfo, utilityOpen, enhanceDrawerOpen, page]);
 
   const toggleVersion = () => {
     if (!item) return;
@@ -81,7 +85,9 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   const lastPrefetchKey = useRef('');
   useEffect(() => {
     const uris: string[] = [];
-    for (const neighbourIndex of [page - 1, page + 1]) {
+    const offsets = imageSettings.neighbourPreload === 0 ? [] : imageSettings.neighbourPreload === 2 ? [-2, -1, 1, 2] : [-1, 1];
+    for (const offset of offsets) {
+      const neighbourIndex = page + offset;
       const neighbour = items[neighbourIndex];
       if (!neighbour || neighbour.type === 'video') continue;
       uris.push(
@@ -94,7 +100,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
     if (!key || key === lastPrefetchKey.current) return;
     lastPrefetchKey.current = key;
     ExpoImage.prefetch(uris).catch(() => undefined);
-  }, [page, items, showOriginal, upscale]);
+  }, [page, items, showOriginal, upscale, imageSettings.neighbourPreload]);
 
   const toggleFavorite = () => {
     if (!item) return;
@@ -305,6 +311,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
                   onTap={toggleChrome}
                   onDismissDrag={onDismissDrag}
                   onDismissEnd={onDismissEnd}
+                  onDeleteRequest={vaultItem.id === item?.id ? onDelete : undefined}
                 />
               </Animated.View>
             );

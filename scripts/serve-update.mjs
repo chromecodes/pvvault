@@ -20,7 +20,7 @@
  * or the exact --code pin when present. Dropping a new APK into releases/
  * is therefore enough; no restart needed. Release notes come from --notes,
  * else the CHANGELOG.md section for the version (see
- * docs/v1.0/deployment-and-updates.md §6.2b), else a generic fallback.
+ * rules/deployment.md, "Server facts"), else a generic fallback.
  * `/releases/<file>` honors single HTTP byte ranges (206/416).
  */
 import { mkdir } from 'node:fs/promises';

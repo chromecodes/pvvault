@@ -3,6 +3,9 @@
 Standing constraints for building on this host. Shipping rule:
 [`deployment.md`](./deployment.md); this file only holds the build rules.
 
+Read this file **only** when the task actually builds a release APK.
+Ordinary bug fixes and features do not need it (see `AGENTS.md` routing).
+
 ## Memory limit: 4 GiB, always
 
 Release builds run inside a systemd scope capped at **4 GiB RAM + 1 GiB
@@ -38,3 +41,16 @@ Heap budget inside the cap (tuned by failure, 1.3.6/1.3.7):
 - Plain `npm run build:release` only on an idle host with nothing else
   running.
 - Raise the cap only by explicit operator instruction, only when idle.
+
+## Build & sign locally (moved from AGENTS.md)
+
+Signing credentials live outside the repo in `~/.gradle/gradle.properties` (`PVVAULT_STORE_FILE`, `PVVAULT_STORE_PASSWORD`, `PVVAULT_KEY_ALIAS`, `PVVAULT_KEY_PASSWORD`) pointing to `~/.config/pvvault/keys/pvvault-release.p12`. `plugins/with-release-signing.js` fails release tasks if the keystore is missing so builds never fall back to `debug.keystore`.
+
+- Do **not** narrow `reactNativeArchitectures` in `android/gradle.properties`; `npm run build:release` passes `-PreactNativeArchitectures=arm64-v8a` on the CLI while keeping `x86_64` working for `npx expo run:android`.
+- Verify the APK signature and output before publishing (rule 4 in
+  [`deployment.md`](./deployment.md)):
+
+  ```bash
+  "$ANDROID_HOME"/build-tools/*/apksigner verify --verbose --print-certs \
+    android/app/build/outputs/apk/release/app-release.apk
+  ```

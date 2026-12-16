@@ -21,7 +21,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 15;
+const DB_VERSION = 16;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -248,6 +248,29 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       );
       ALTER TABLE import_queue ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE upscale_queue ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
+    `);
+  }
+  if (current < 16) {
+    // 1.4.0: per-video playback state (adjustments, aspect/speed overrides,
+    // resume position). Additive only; excluded from backups until the
+    // backup format gains a section — old backups still restore.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS video_adjustments (
+        item_id TEXT PRIMARY KEY NOT NULL,
+        brightness REAL NOT NULL DEFAULT 0,
+        contrast REAL NOT NULL DEFAULT 1,
+        saturation REAL NOT NULL DEFAULT 1,
+        warmth REAL NOT NULL DEFAULT 0,
+        rotation INTEGER NOT NULL DEFAULT 0,
+        flip_h INTEGER NOT NULL DEFAULT 0,
+        flip_v INTEGER NOT NULL DEFAULT 0,
+        fit TEXT NOT NULL DEFAULT 'original',
+        fixed_ratio TEXT NOT NULL DEFAULT 'original',
+        speed REAL,
+        resume_ms INTEGER NOT NULL DEFAULT 0,
+        preset TEXT NOT NULL DEFAULT 'none',
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
     `);
   }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
@@ -657,11 +680,14 @@ export async function deleteItemRows(ids: string[]): Promise<void> {
   const db = await getDb();
   const placeholders = ids.map(() => '?').join(', ');
   await db.runAsync(`DELETE FROM items WHERE id IN (${placeholders})`, ids);
+  // 1.4.0: per-video playback state must not outlive its item.
+  await db.runAsync(`DELETE FROM video_adjustments WHERE item_id IN (${placeholders})`, ids);
 }
 
 export async function clearAllItems(): Promise<void> {
   const db = await getDb();
   await db.runAsync('DELETE FROM items');
+  await db.runAsync('DELETE FROM video_adjustments');
 }
 
 export interface VaultStats {

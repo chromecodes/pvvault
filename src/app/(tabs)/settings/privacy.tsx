@@ -170,14 +170,18 @@ export default function PrivacySettings() {
 
         <SettingsGroup title="Vault security" icon="shield-half-outline">
           <View style={styles.lockRow}>
-            <Ionicons name="lock-closed-outline" size={17} color={colors.textMuted} />
+            <Ionicons name={appLock ? 'lock-closed-outline' : 'lock-open-outline'} size={17} color={colors.textMuted} />
             <Text style={styles.lockLabel}>Require unlock on launch & return</Text>
             <Switch accessibilityLabel="Require unlock on launch and return" value={appLock} onValueChange={setAppLock} trackColor={{ true: colors.accent, false: colors.line }} thumbColor={colors.onAccent} />
           </View>
           <SecurityRow icon="shield-checkmark-outline" text="Files stay in the app's private sandbox" />
           <SecurityRow icon="lock-closed-outline" text="Metadata database encrypted (SQLCipher)" />
           <SecurityRow icon="cloud-offline-outline" text="Android auto-backup disabled" />
-          <SecurityRow icon="finger-print-outline" text="App lock with PIN / biometrics" />
+          <SecurityRow
+            icon="finger-print-outline"
+            tone={appLock ? 'ok' : 'warning'}
+            text={appLock ? 'App lock with PIN / biometrics' : 'App lock off — no unlock check on launch or return'}
+          />
         </SettingsGroup>
 
         <SettingsGroup title="Encrypted backup" icon="cloud-upload-outline">

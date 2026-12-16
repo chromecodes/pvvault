@@ -5,6 +5,7 @@ import { colors } from '@/lib/theme';
 import type { VaultItem } from '@/lib/types';
 import { ZoomableImage } from '../ZoomableImage';
 import { VideoPlayer } from '../VideoPlayer';
+import { useImageSettings } from '@/lib/media-settings';
 
 interface MediaPageProps {
   item: VaultItem;
@@ -18,6 +19,8 @@ interface MediaPageProps {
   onShowChrome?: () => void;
   onDismissDrag?: (dy: number) => void;
   onDismissEnd?: (dy: number, vy: number) => void;
+  /** 1.4 playback error-state action (passed through to VideoPlayer). */
+  onDeleteRequest?: () => void;
 }
 
 export function ViewerMediaPage(props: MediaPageProps) {
@@ -30,6 +33,7 @@ export function ViewerMediaPage(props: MediaPageProps) {
         chromeVisible={props.chromeVisible ?? true}
         onToggleChrome={props.onToggleChrome}
         onShowChrome={props.onShowChrome}
+        onDeleteRequest={props.onDeleteRequest}
       />
     );
   }
@@ -44,6 +48,7 @@ function ImagePage({
   onDismissDrag,
   onDismissEnd,
 }: MediaPageProps) {
+  const imageSettings = useImageSettings();
   const file = mediaFileFor(item);
   if (!shouldLoad) return <View style={styles.center} />;
   if (!file.exists) {
@@ -57,6 +62,8 @@ function ImagePage({
   return (
     <ZoomableImage
       uri={displayUriOverride ?? file.uri}
+      maxZoom={imageSettings.maxPinchZoom}
+      contentFit={imageSettings.defaultFit}
       style={StyleSheet.absoluteFill}
       onTap={onTap}
       onDismissDrag={onDismissDrag}

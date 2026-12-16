@@ -132,12 +132,18 @@ describe('DB v15 migration', () => {
     const db = await dbMod.getDb();
 
     const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-    expect(version?.user_version).toBe(15);
+    expect(version?.user_version).toBe(16);
 
     const tables = await db.getAllAsync<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'story_build_cache'"
     );
     expect(tables).toHaveLength(1);
+
+    // 1.4.0 DB v16: per-video playback state table.
+    const adjTables = await db.getAllAsync<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'video_adjustments'"
+    );
+    expect(adjTables).toHaveLength(1);
 
     for (const table of ['import_queue', 'upscale_queue']) {
       const columns = await db.getAllAsync<{ name: string; dflt_value: string | null }>(
@@ -178,7 +184,7 @@ describe('DB v15 migration', () => {
     const db = await dbMod.getDb();
 
     const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-    expect(version?.user_version).toBe(15);
+    expect(version?.user_version).toBe(16);
 
     for (const table of ['import_queue', 'upscale_queue']) {
       const columns = await db.getAllAsync<{ name: string; dflt_value: string | null }>(

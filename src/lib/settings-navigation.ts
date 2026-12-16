@@ -18,7 +18,7 @@ export const LEGACY_SETTINGS_AREAS = [
 export type LegacySettingsArea = (typeof LEGACY_SETTINGS_AREAS)[number];
 
 export interface SettingsDestination {
-  id: 'appearance' | 'library' | 'enhance' | 'privacy' | 'storage' | 'system';
+  id: 'appearance' | 'library' | 'enhance' | 'video' | 'image' | 'privacy' | 'storage' | 'system';
   title: string;
   subtitle: string;
   icon: keyof typeof Ionicons.glyphMap;
@@ -40,6 +40,14 @@ export const SETTINGS_DESTINATIONS: readonly SettingsDestination[] = [
   {
     id: 'enhance', title: 'Enhance', subtitle: 'Queue and processing schedule', icon: 'color-wand-outline',
     route: '/settings/enhance', group: 'Library', areas: ['enhance'],
+  },
+  {
+    id: 'video', title: 'Video', subtitle: 'Playback, buffering, aspect & adjustments', icon: 'videocam-outline',
+    route: '/settings/video', group: 'App', areas: [],
+  },
+  {
+    id: 'image', title: 'Image', subtitle: 'Viewer fit, zoom and preloading', icon: 'image-outline',
+    route: '/settings/image', group: 'Library', areas: [],
   },
   {
     id: 'privacy', title: 'Privacy & backup', subtitle: 'App lock, capture privacy and vault data', icon: 'shield-checkmark-outline',

@@ -5,6 +5,38 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-16
+
+### Added
+- **Video & Image settings** — dedicated settings sections replacing the
+  player's hardcoded constants: default speed, autoplay, loop, resume,
+  controls auto-hide, double-tap seek step, swipe-seek sensitivity,
+  forward buffer (10/20/40s), default aspect; image fit, pinch-zoom cap,
+  chrome auto-hide, neighbour preload and enhanced-display preference.
+- **Per-video adjustments & effects** — brightness, contrast, saturation,
+  warmth, rotation/flip and aspect overrides per video, with presets
+  (None, Vivid, Warm, Cool, Mono, Cinema), rendered in real time by a new
+  native GL playback path (Media3 decode → GLES shader) and persisted
+  per video across restarts. Videos resume where you left off.
+- **Aspect control** — contain/cover/stretch plus fixed ratios
+  (1:1, 4:3, 16:9, 21:9) for video and images, global default with
+  per-video override.
+- **Transcode / adjusted copies** — export a compatible H.264 copy with
+  adjustments baked in (up to 4K), convert unsupported codecs, or trim a
+  clip; originals are never modified, and unplayable files now show an
+  actionable error (reason + Retry / Transcode / Delete) instead of a
+  black frame.
+
+## [1.3.8] - 2026-12-16
+
+### Fixed
+- **App-lock indicator now follows the toggle** — in Settings → Privacy &
+  backup, the Vault-security row now shows a warning indicator and
+  "App lock off" copy (and the toggle row shows an open lock) when
+  "Require unlock on launch & return" is off, instead of always showing
+  the green checkmark. The lock icon/indicator update immediately with
+  the switch.
+
 ## [1.3.7] - 2026-12-16
 
 ### Added

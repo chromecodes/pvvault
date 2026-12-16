@@ -1,141 +1,40 @@
 This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
-## Expo has changed — do not trust your training data
+## Rules index — read only what your task requires
 
-Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo, EAS, or React Native API:
+Standing rules live in [`rules/`](rules/), not in this file. Read a rule
+file **only when its trigger matches your current task**; do not load
+unrelated rule files, and do not read release/build rules for ordinary
+code work.
 
-1. Read the major version of the `expo` package in `package.json`.
-2. Fetch the matching versioned docs: `https://docs.expo.dev/versions/v<major>.0.0/`
-3. For anything else, fetch https://docs.expo.dev/llms.txt — an index of all Expo docs with corrections to common LLM misconceptions. Follow its links to the specific page you need; never answer from memory.
+| Your task | Read |
+|---|---|
+| Bug fix, feature, refactor, or test work in `src/` | [`rules/docs-workflow.md`](rules/docs-workflow.md) — and nothing else by default |
+| Touching Expo / EAS / React Native APIs, navigation, dependencies, or native modules | [`rules/expo.md`](rules/expo.md) |
+| Version-bumping for a release, `prebuild`, building, signing, or publishing an APK | [`rules/deployment.md`](rules/deployment.md) **and** [`rules/build-rules.md`](rules/build-rules.md) |
+| Editing docs or the rules themselves | [`rules/docs-workflow.md`](rules/docs-workflow.md) |
 
-## Commands
+**Explicitly: when fixing a bug (or building a feature) there is no need
+for the release/build rules.** Do not read `rules/build-rules.md` or
+`rules/deployment.md` unless the task actually versions, prebuilds,
+builds, signs, or publishes. Likewise, do not read `rules/expo.md`
+unless you are about to use an Expo/React Native API whose current shape
+you have not verified against the installed SDK version.
 
-Use `bunx` instead of `npx` if the project uses bun (`bun.lock` present).
+## Always-on obligations (the only ones that apply to every task)
 
-```bash
-npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — resolves SDK-compatible versions
-npx expo start              # start the dev server
-npx expo lint               # lint
-npx tsc --noEmit            # typecheck
-npx expo-doctor             # diagnose dependency and config issues
-npx expo install --fix      # fix incompatible package versions
-```
+- **Every change is a patch** unless the admin explicitly instructs
+  otherwise — before starting code work, open/continue the current patch
+  folder per [`rules/docs-workflow.md`](rules/docs-workflow.md). Never
+  create a major/feature docs folder on your own.
+- **Expo APIs change every SDK release** — before touching one, follow
+  [`rules/expo.md`](rules/expo.md) (check the installed major version,
+  fetch the versioned docs; never answer from memory).
+- **Run lint and typecheck before declaring any task done**
+  (`npx tsc --noEmit`, `npx expo lint`; plus `npx vitest run` for code
+  changes, per `rules/docs-workflow.md`).
 
-Run lint and typecheck before declaring any task done.
-
-## Navigation & Routing
-
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
-
-## Building with EAS
-
-Use EAS to build, sign, and submit the app in the cloud (`eas build`, `eas submit`) and to ship over-the-air updates (`eas update`) — no local Xcode or Android Studio required. Run EAS CLI as `bunx eas-cli <command>` in Bun projects, or `npx eas-cli@latest <command>` otherwise; substitute that for bare `eas` in docs examples.
-Docs: https://docs.expo.dev/eas/index.md
-
-## Rules
-
-- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
-- Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
-- Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
-
-## Docs & patch-version workflow (mandatory)
-
-Every change is a **patch** unless the admin explicitly instructs otherwise.
-Never create a major/feature docs folder (`docs/v2.0/`, `docs/v1.3/`, …) on your
-own — that requires an explicit admin instruction.
-
-Before starting work:
-
-1. Read `expo.version` from `app.json` to know the current minor line
-   (`docs/v<major>.<minor>/`).
-2. List its patch folders (`docs/v<major>.<minor>/<X.Y.Z>/`) in semver order and
-   take the highest.
-3. If it contains `patch_fixed.md`, that patch is **closed** — start the next
-   increment: create `docs/v<major>.<minor>/<next-patch>/` (highest patch + 1)
-   and do the work there. If `patch_fixed.md` is absent, that patch is **open** —
-   continue in its folder; do not create a new one.
-4. Use the three standard file names in every patch folder — never ad-hoc names:
-   - `patch_issue.md` — the issue: expected vs actual, reproduction, root causes
-     and every defect found for this patch;
-   - `patch_plan.md` — the plan: scope, design, phases, tests and acceptance
-     criteria;
-   - `patch_fixed.md` — the fix record: written/updated only when fixes are
-     applied, verified and released.
-   Update the issue and plan when scope changes.
-5. Write `patch_fixed.md` only after the patch is implemented, verified
-   (`npx tsc --noEmit`, `npx expo lint`, `npx vitest run`, plus device QA where
-   relevant) and released. It must state the version and `versionCode`, what was
-   fixed, the verification evidence and the release date. Its presence closes the
-   folder; the next agent starts the following patch increment.
-
-## Release Build & Deployment (Self-Hosted Android APK)
-
-PVVault ships signed release APKs locally via Gradle and distributes them over Tailscale HTTPS (`https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json`), rather than EAS cloud builds or Google Play. Publish rule: [`rules/deployment.md`](rules/deployment.md).
-
-### Pre-Release Checklist
-
-1. **Follow the Version Name (`MAJOR.MINOR.PATCH`) & `versionCode` rules:**
-   - **Major update (`X.0.0`)**: breaking changes, incompatible vault/backup schema changes, or major architectural overhaul (resets minor & patch to `0`).
-   - **Feature added (`X.Y.0`)**: new backwards-compatible user-facing feature (e.g. `1.1.0` search, `1.2.0` upscaling; resets patch to `0`).
-   - **Patch work (`X.Y.Z`)**: bug fixes, performance/stability fixes, or small improvements on the current feature line (e.g. `1.2.1` → `1.2.4`).
-   - **`expo.android.versionCode`**: strictly increasing integer (`+1` on **every** release APK, e.g. `15` → `16`). **Never** reset `versionCode` on a major or minor bump—Android refuses to install upgrades unless `versionCode` increases.
-   - **`expo.runtimeVersion`**: update to match `expo.version` whenever native modules/code/config change (or on each release).
-   - Update **`app.json`** (`expo.version`, `expo.android.versionCode`, `expo.runtimeVersion`), **`package.json`** (`"version"` matching `expo.version`), and **`CHANGELOG.md`** (`## [<version>] - YYYY-MM-DD`, from which `scripts/serve-update.mjs` extracts release notes automatically).
-   - Release APK filename convention: `PVVault-<versionName>-<versionCode>.apk`.
-2. **Run quality gates (must all pass before building):**
-   ```bash
-   npx tsc --noEmit
-   npx expo lint
-   npx vitest run
-   ```
-
-### Native Prebuild Policy (Only Use `--clean` When Necessary)
-
-`npx expo prebuild --platform android --clean` deletes `android/` (`.cxx/`, `.gradle/`, `build/`), forcing a slow full C++ NDK/Codegen/R8 rebuild across all 4 ABIs. **Do NOT run `--clean` by default.**
-
-- **Only `src/` / `assets/` / `modules/*/android/` edits (no `app.json` change):** skip `prebuild` completely and run `npm run build:release`.
-- **Standard release version bump (`app.json` `version` / `versionCode` / `runtimeVersion`):** run `npx expo prebuild --platform android` (**without `--clean`**) to sync `build.gradle` and `strings.xml` while keeping C++/Gradle caches intact, then run `npm run build:release`.
-- **Run `npx expo prebuild --platform android --clean` ONLY when:**
-  1. Adding, removing, or upgrading native npm packages or `modules/*`
-  2. Modifying or removing `plugins/*.js`, Android permissions, or `extra.cleartextHttpHosts`
-  3. Upgrading Expo SDK / React Native
-  4. Recovering from stale or broken native/CMake/Gradle build state
-
-### Build & Sign Locally
-
-Signing credentials live outside the repo in `~/.gradle/gradle.properties` (`PVVAULT_STORE_FILE`, `PVVAULT_STORE_PASSWORD`, `PVVAULT_KEY_ALIAS`, `PVVAULT_KEY_PASSWORD`) pointing to `~/.config/pvvault/keys/pvvault-release.p12`. `plugins/with-release-signing.js` fails release tasks if the keystore is missing so builds never fall back to `debug.keystore`.
-
-Build rules (4 GiB scope, exact command, heap budget): see
-[`rules/build-rules.md`](rules/build-rules.md) — follow it exactly; plain
-`npm run build:release` only on an idle host. Publishing (atomic Tailscale
-flow): [`rules/deployment.md`](rules/deployment.md).
-
-- Do **not** narrow `reactNativeArchitectures` in `android/gradle.properties`; `npm run build:release` passes `-PreactNativeArchitectures=arm64-v8a` on the CLI while keeping `x86_64` working for `npx expo run:android`.
-- Verify the APK signature and output before publishing:
-  ```bash
-  "$ANDROID_HOME"/build-tools/*/apksigner verify --verbose --print-certs \
-    android/app/build/outputs/apk/release/app-release.apk
-  ```
-
-### Publish to the Self-Hosted Update Server
-
-`scripts/serve-update.mjs` runs as the linger-enabled systemd user service `pvvault-update.service` (`127.0.0.1:8787`), exposed via `tailscale serve --set-path /pvvault`. It watches `~/pvvault-updates/releases/`, rehashes on change, extracts notes from `CHANGELOG.md`, and atomically rewrites `~/pvvault-updates/update.json`.
-
-1. **Copy via a non-`.apk` temp file and rename atomically** (prevents the watcher from hashing a partial file):
-   ```bash
-   VERSION=$(node -p "require('./app.json').expo.version")
-   CODE=$(node -p "require('./app.json').expo.android.versionCode")
-   DEST="$HOME/pvvault-updates/releases"
-   cp android/app/build/outputs/apk/release/app-release.apk "$DEST/PVVault-${VERSION}-${CODE}.apk.tmp"
-   mv "$DEST/PVVault-${VERSION}-${CODE}.apk.tmp" "$DEST/PVVault-${VERSION}-${CODE}.apk"
-   ```
-2. **Do not start a manual server process** if `pvvault-update.service` is running; if needed, trigger a refresh with `systemctl --user reload-or-restart pvvault-update.service` (or `kill -HUP` on its PID).
-3. **Verify the live Tailscale endpoint & device install:**
-   ```bash
-   curl -fsSL https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json
-   curl -fsSI https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/releases/PVVault-${VERSION}-${CODE}.apk
-   # Optional direct USB check (preserves SQLCipher DB & vault data):
-   adb install -r android/app/build/outputs/apk/release/app-release.apk
-   ```
+PVVault ships signed release APKs locally via Gradle over Tailscale HTTPS
+— never via EAS/Play — but that flow binds only release work; see
+[`rules/deployment.md`](rules/deployment.md) when (and only when) you are
+releasing.

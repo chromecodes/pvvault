@@ -30,7 +30,8 @@ docs/
    - verification evidence (`tsc`, lint, vitest, device checks);
    - release date.
    While work is in progress the marker must be absent.
-5. **Version bookkeeping follows the release rules** in `AGENTS.md`: patch bump
+5. **Version bookkeeping follows the release rules** in
+   [`rules/deployment.md`](../rules/deployment.md): patch bump
    `X.Y.Z` in `app.json` + `package.json`, increment `versionCode` (never reset),
    update `runtimeVersion`, and add the `CHANGELOG.md` entry.
 
@@ -69,6 +70,10 @@ patch's own work per the rule (highest closed patch + 1).
   `plan.md` (decoder/encoder paths, per-video adjustments & effects, aspect
   ratios, Video and Image settings sections); phase patch records land in
   `docs/v1.4/<X.Y.Z>/` as work ships.
-- `rules/` — standing rules, kept separate from development/deployment docs:
-  `build-rules.md` (4 GiB build scope, heap budget), `deployment.md`
-  (atomic Tailscale publish flow).
+- `rules/` — standing rules, kept separate from development/deployment docs.
+  AGENTS.md is only an index telling agents which file to read for which
+  task (read on demand, not all of them): `docs-workflow.md` (patch
+  folders), `expo.md` (Expo/RN APIs, routing, commands — only when touching
+  those APIs), `build-rules.md` (4 GiB build scope, heap budget, signing —
+  releases only), `deployment.md` (version rules, prebuild policy, atomic
+  Tailscale publish — releases only).

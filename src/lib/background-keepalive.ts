@@ -24,7 +24,8 @@ export type KeepAliveHolder =
   | 'upscale'
   | 'story-build'
   | 'story-encode'
-  | 'viewer-enhance';
+  | 'viewer-enhance'
+  | 'video-transcode';
 
 export interface KeepAliveStatus {
   /** Notification text, e.g. "Importing IMG_2024.jpg". */
@@ -41,6 +42,7 @@ const DEFAULT_LABELS: Record<KeepAliveHolder, string> = {
   'story-build': 'Building stories…',
   'story-encode': 'Building story video…',
   'viewer-enhance': 'Enhancing image…',
+  'video-transcode': 'Transcoding video…',
 };
 
 /** Raw device-memory map from the native `readMemoryAsync` (all byte counts). */

@@ -24,8 +24,12 @@ Versioned docs live in `docs/` (v1 index: [`docs/v1.0/README.md`](./docs/v1.0/RE
 
 - **v1 reference** — [Architecture](./docs/v1.0/architecture.md) · [Features](./docs/v1.0/features.md) ·
   [Stories algorithm](./docs/v1.0/stories.md) · [Data model](./docs/v1.0/data-model.md) ·
-  [Security](./docs/v1.0/security.md) · [Development](./docs/v1.0/development.md) ·
-  [Deployment & updates](./docs/v1.0/deployment-and-updates.md)
+  [Security](./docs/v1.0/security.md) · [Development](./docs/v1.0/development.md)
+- **Standing rules** (`rules/`, normative — kept separate from the docs above;
+  AGENTS.md indexes which to read per task):
+  [Docs & patch workflow](./rules/docs-workflow.md) ·
+  [Expo rules](./rules/expo.md) ·
+  [Deployment rule](./rules/deployment.md) · [Build rules](./rules/build-rules.md)
 - **v1.1 — in-vault search**: [plan + implementation](./docs/v1.1/PLAN.md)
 - **v1.2 — upscaling / Enhance**: [plan](./docs/v1.2/plan.md) ·
   [execution plan (queue)](./docs/v1.2/execution-plan-queue.md) ·

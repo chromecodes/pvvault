@@ -12,9 +12,9 @@ import { colors, radius, spacing, createThemedStyles } from '@/lib/theme';
 
 const GROUPS: { title: SettingsDestination['group']; ids: SettingsDestination['id'][] }[] = [
   { title: 'Personalize', ids: ['appearance'] },
-  { title: 'Library', ids: ['library', 'enhance'] },
+  { title: 'Library', ids: ['library', 'enhance', 'image'] },
   { title: 'Protection', ids: ['privacy'] },
-  { title: 'App', ids: ['storage', 'system'] },
+  { title: 'App', ids: ['video', 'storage', 'system'] },
 ];
 
 export default function SettingsOverview() {

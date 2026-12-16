@@ -13,9 +13,9 @@ describe('Settings navigation inventory', () => {
     expect(new Set(assigned).size).toBe(assigned.length);
   });
 
-  it('keeps all five planned destinations', () => {
+  it('keeps all planned destinations (1.4 adds video + image)', () => {
     expect(SETTINGS_DESTINATIONS.map((item) => item.id)).toEqual([
-      'appearance', 'library', 'enhance', 'privacy', 'storage', 'system',
+      'appearance', 'library', 'enhance', 'video', 'image', 'privacy', 'storage', 'system',
     ]);
   });
 });
