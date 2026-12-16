@@ -109,22 +109,9 @@ PVVault ships signed release APKs locally via Gradle and distributes them over T
 
 Signing credentials live outside the repo in `~/.gradle/gradle.properties` (`PVVAULT_STORE_FILE`, `PVVAULT_STORE_PASSWORD`, `PVVAULT_KEY_ALIAS`, `PVVAULT_KEY_PASSWORD`) pointing to `~/.config/pvvault/keys/pvvault-release.p12`. `plugins/with-release-signing.js` fails release tasks if the keystore is missing so builds never fall back to `debug.keystore`.
 
-```bash
-# Default physical-device release build (arm64-v8a only; keeps x86_64 emulator dev intact).
-# ALWAYS run it under the 4 GiB systemd scope — this host runs other workloads
-# and uncapped builds have OOM-killed the daemon and frozen the system.
-# (Rationale + heap tuning: docs/v1.3/1.3.5 notes and
-# docs/v1.0/deployment-and-updates.md "Build memory limit".)
-bash android/gradlew -p android --stop   # clear stale daemons first
-systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=1G bash -c \
-  'export NODE_OPTIONS=--max-old-space-size=1024; \
-   ANDROID_HOME=$HOME/Android/Sdk ANDROID_SDK_ROOT=$HOME/Android/Sdk \
-   npm run build:release -- arm64-v8a \
-     -Pkotlin.daemon.jvmargs=-Xmx512m \
-     -Dorg.gradle.workers.max=1 -Dorg.gradle.parallel=false \
-     -Dorg.gradle.jvmargs=-Xmx2048m'
-# Plain `npm run build:release` only on an idle host with nothing else running.
-```
+Build rules (4 GiB scope, exact command, heap budget): see
+[`docs/build-rules.md`](docs/build-rules.md) — follow it exactly; plain
+`npm run build:release` only on an idle host.
 
 - Do **not** narrow `reactNativeArchitectures` in `android/gradle.properties`; `npm run build:release` passes `-PreactNativeArchitectures=arm64-v8a` on the CLI while keeping `x86_64` working for `npx expo run:android`.
 - Verify the APK signature and output before publishing:

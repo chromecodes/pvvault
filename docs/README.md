@@ -69,3 +69,5 @@ patch's own work per the rule (highest closed patch + 1).
   `plan.md` (decoder/encoder paths, per-video adjustments & effects, aspect
   ratios, Video and Image settings sections); phase patch records land in
   `docs/v1.4/<X.Y.Z>/` as work ships.
+- `docs/build-rules.md` — standing build constraints (4 GiB scope, heap
+  budget, operating rules), kept separate from the deployment docs.
