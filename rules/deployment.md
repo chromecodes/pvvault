@@ -1,9 +1,7 @@
 # Deployment rule — Tailscale update server
 
-How release builds ship. Process detail lives in
-[`docs/v1.0/deployment-and-updates.md`](../docs/v1.0/deployment-and-updates.md);
-build constraints live in [`build-rules.md`](./build-rules.md). This file is
-the normative shortcut — follow it exactly.
+How release builds ship via the Tailscale server. Build constraints:
+[`build-rules.md`](./build-rules.md). Follow exactly.
 
 ## Server facts (fixed)
 

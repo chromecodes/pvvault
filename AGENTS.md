@@ -70,11 +70,9 @@ Before starting work:
    fixed, the verification evidence and the release date. Its presence closes the
    folder; the next agent starts the following patch increment.
 
-Full layout and examples: [`docs/README.md`](./docs/README.md).
-
 ## Release Build & Deployment (Self-Hosted Android APK)
 
-PVVault ships signed release APKs locally via Gradle and distributes them over Tailscale HTTPS (`https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json`), rather than EAS cloud builds or Google Play. Full blueprint and server details: `docs/v1.0/deployment-and-updates.md`.
+PVVault ships signed release APKs locally via Gradle and distributes them over Tailscale HTTPS (`https://hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net/pvvault/update.json`), rather than EAS cloud builds or Google Play. Publish rule: [`rules/deployment.md`](rules/deployment.md).
 
 ### Pre-Release Checklist
 

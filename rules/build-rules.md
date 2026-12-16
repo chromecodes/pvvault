@@ -1,9 +1,7 @@
 # Build rules
 
-Standing constraints for building on this host. Deployment process lives in
-[`docs/v1.0/deployment-and-updates.md`](../docs/v1.0/deployment-and-updates.md)
-and the shipping rule in [`deployment.md`](./deployment.md); this file only
-holds the build rules.
+Standing constraints for building on this host. Shipping rule:
+[`deployment.md`](./deployment.md); this file only holds the build rules.
 
 ## Memory limit: 4 GiB, always
 
