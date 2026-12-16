@@ -155,6 +155,47 @@ narrow `reactNativeArchitectures` inside `gradle.properties` permanently:
 that would break `expo run:android` against x86_64 emulators, which rely on
 the all-ABI default.
 
+#### Build memory limit (standing constraint on this host)
+
+Release builds on this machine run inside a systemd user scope capped at
+**4 GiB RAM + 1 GiB swap**. The host also runs other workloads (the operator's
+own npm processes, the bb server), and uncapped or 8–12 GiB builds have
+repeatedly OOM-killed the Gradle daemon, thrashed, and frozen the system.
+Accepted trade-off: slower builds (single worker) in exchange for never
+starving the host. Exact working invocation:
+
+```bash
+bash android/gradlew -p android --stop   # clear any stale daemon first
+systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=1G bash -c \
+  'export NODE_OPTIONS=--max-old-space-size=1024; \
+   ANDROID_HOME=$HOME/Android/Sdk ANDROID_SDK_ROOT=$HOME/Android/Sdk \
+   npm run build:release -- arm64-v8a \
+     -Pkotlin.daemon.jvmargs=-Xmx512m \
+     -Dorg.gradle.workers.max=1 -Dorg.gradle.parallel=false \
+     -Dorg.gradle.jvmargs=-Xmx2048m'
+```
+
+Heap allocation inside the 4 GiB budget is deliberate and was tuned by
+failure (1.3.6/1.3.7 build history):
+
+- **Gradle daemon `-Xmx2048m`** — 1 GiB thrashes and dies during R8
+  (`Daemon will be stopped … JVM garbage collector is thrashing`); 2 GiB
+  completes R8 comfortably.
+- **Kotlin daemon `-Xmx512m`** — keeps the compiler daemon small; tasks run
+  sequentially (`workers.max=1`, `parallel=false`), so Kotlin, native
+  clang, R8 and the Metro bundler never peak at the same time.
+- **Metro `--max-old-space-size=1024`** — the JS bundler is a second Node
+  process inside the same scope; uncapped it pushes the total over 4 GiB
+  during bundle rebuilds (daemon mysteriously “disappears”).
+- Never run two builds at once (each gets its own scope and they contend
+  for the same outputs/logs); stop stale daemons between attempts
+  (`gradlew --stop`, kill leftover `KotlinCompileDaemon`).
+- If the daemon is still OOM-killed, just rerun the same command:
+  Gradle's incremental caches make the retry minutes, not a full rebuild.
+
+Raise the cap only by explicit operator instruction, and only when no
+other heavy process is running.
+
 ---
 
 ## 3. Expo Config Plugins: `REQUEST_INSTALL_PACKAGES` & `network_security_config`
