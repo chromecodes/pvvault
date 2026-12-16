@@ -18,6 +18,8 @@ interface ViewerChromeProps {
   utilityActions: ViewerAction[];
   enhanceDrawerOpen: boolean;
   enhanceOptions: EnhanceScaleOption[];
+  /** Lift the bottom row clear of the video player's own control bar. */
+  isVideo?: boolean;
   /** Scale of the enhanced version on screen (for the status pill), if any. */
   enhancedScale?: number | null;
   showUtility: boolean;
@@ -65,7 +67,16 @@ export function ViewerChrome(props: ViewerChromeProps) {
         </View>
       </View>
 
-      <View style={[styles.bottomBar, { bottom: Math.max(insets.bottom, 12) + 12 }]} pointerEvents="box-none">
+      <View
+        style={[
+          styles.bottomBar,
+          // VideoPlayer's bottom chrome (seek row + controls) is ~102dp tall
+          // and anchored to the screen edge; hoist Info above it so the two
+          // don't overlap (the tray anchor is hidden for videos anyway).
+          { bottom: Math.max(insets.bottom, 12) + 12 + (props.isVideo ? 108 : 0) },
+        ]}
+        pointerEvents="box-none"
+      >
         {props.showUtility ? (
           <>
             <ViewerIconButton

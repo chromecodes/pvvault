@@ -323,6 +323,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
           onEnhanceScale={onEnhanceScale}
           onCloseEnhanceDrawer={() => setEnhanceDrawerOpen(false)}
           showUtility={!isVideo}
+          isVideo={!!isVideo}
           onClose={onClose}
           onFavorite={toggleFavorite}
           onShare={onShare}

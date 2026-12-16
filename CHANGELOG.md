@@ -5,6 +5,15 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-16
+
+### Fixed
+- **Video controls overlapped by the Info button** — the viewer's bottom-right
+  Info button sat on top of the video player's own bottom control bar (seek
+  row + transport controls, ~102dp tall), covering the Rotate control. The
+  bottom chrome row now lifts clear of the video controls when the current
+  item is a video; image layout is unchanged.
+
 ## [1.3.5] - 2026-12-16
 
 ### Added
