@@ -65,3 +65,7 @@ patch's own work per the rule (highest closed patch + 1).
 - `docs/v1.3/` — minimalist image viewer with hamburger action sheet and the
   Settings UI redesign. The **1.3.0 feature plan** is `plan.md`; it supersedes
   the old tentative device-to-device-share version assignment.
+- `docs/v1.4/` — video player & media settings. The **1.4.0 feature plan** is
+  `plan.md` (decoder/encoder paths, per-video adjustments & effects, aspect
+  ratios, Video and Image settings sections); phase patch records land in
+  `docs/v1.4/<X.Y.Z>/` as work ships.
