@@ -21,10 +21,19 @@ const SEEK_STEP = 10; // seconds per double-tap
 
 /**
  * Custom video player: tap to toggle chrome, double-tap a side to seek ±10s,
- * vertical drag on the left = brightness, on the right = volume, pinch = zoom,
- * plus speed and rotate controls.
+ * horizontal swipe to scrub (the pager is scroll-disabled while a video is
+ * active, so swipes seek instead of paging), vertical drag on the left =
+ * brightness, on the right = volume, pinch = zoom, plus speed and rotate
+ * controls. Chrome visibility is owned by the viewer modal (single source
+ * of truth — it auto-hides during playback and taps toggle both layers).
  */
-export function VideoPlayer({ item, isActive }: { item: VaultItem; isActive: boolean }) {
+export function VideoPlayer({ item, isActive, chromeVisible = true, onToggleChrome, onShowChrome }: {
+  item: VaultItem;
+  isActive: boolean;
+  chromeVisible?: boolean;
+  onToggleChrome?: () => void;
+  onShowChrome?: () => void;
+}) {
   const file = mediaFileFor(item);
   const uri = file.exists ? file.uri : null;
   const { width, height } = useWindowDimensions();
@@ -40,7 +49,9 @@ export function VideoPlayer({ item, isActive }: { item: VaultItem; isActive: boo
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [landscape, setLandscape] = useState(false);
-  const [chrome, setChrome] = useState(true);
+  const chrome = chromeVisible;
+  const scrubStart = useRef(0);
+  const scrubTarget = useRef(0);
   const [hud, setHud] = useState<{ kind: 'bright' | 'vol' | 'seek'; value: number; label: string } | null>(null);
 
   // reanimated values
@@ -103,8 +114,8 @@ export function VideoPlayer({ item, isActive }: { item: VaultItem; isActive: boo
     if (player.playing) player.pause();
     else player.play();
     setPlaying(player.playing);
-    setChrome(true);
-  }, [player]);
+    if (!chromeVisible) onShowChrome?.();
+  }, [player, chromeVisible, onShowChrome]);
 
   const seekBy = useCallback(
     (delta: number) => {
@@ -145,8 +156,42 @@ export function VideoPlayer({ item, isActive }: { item: VaultItem; isActive: boo
       .runOnJS(true)
       .onEnd((_e, success) => {
         if (!success) return;
-        setChrome((c) => !c);
+        onToggleChrome?.();
       });
+
+    // Horizontal scrub: full-width swipe = half the duration, clamped.
+    // Inert while pinch-zoomed (the swipe then belongs to zoom panning).
+    const horizontal = Gesture.Pan()
+      .minDistance(8)
+      .activeOffsetX([-12, 12])
+      .failOffsetY([-12, 12])
+      .runOnJS(true)
+      .onStart(() => {
+        scrubStart.current = player.currentTime;
+        scrubTarget.current = player.currentTime;
+        if (!chromeVisible) onShowChrome?.();
+      })
+      .onUpdate((e) => {
+        if (zoom.value > 1.05) return;
+        const dur = player.duration || duration;
+        if (!dur) return;
+        const delta = (e.translationX / Math.max(width, 1)) * dur * 0.5;
+        const t = clamp(scrubStart.current + delta, 0, dur);
+        scrubTarget.current = t;
+        flashHud({
+          kind: 'seek',
+          value: t,
+          label: `${delta >= 0 ? '+' : '-'}${Math.abs(Math.round(delta))}s`,
+        });
+      })
+      .onEnd(() => {
+        if (zoom.value <= 1.05 && player.duration > 0) {
+          player.currentTime = scrubTarget.current;
+          setPosition(scrubTarget.current);
+        }
+        setHud(null);
+      })
+      .onFinalize(() => setHud(null));
 
     const vertical = Gesture.Pan()
       .minDistance(8)
@@ -190,8 +235,12 @@ export function VideoPlayer({ item, isActive }: { item: VaultItem; isActive: boo
         if (zoom.value <= 1.02) zoom.value = withTiming(1);
       });
 
-    return Gesture.Simultaneous(pinch, vertical, Gesture.Exclusive(doubleTap, singleTap));
-  }, [width, height, seekBy, togglePlay, player, dim, zoom, savedZoom, flashHud]);
+    return Gesture.Simultaneous(
+      pinch,
+      Gesture.Exclusive(horizontal, vertical),
+      Gesture.Exclusive(doubleTap, singleTap),
+    );
+  }, [width, height, duration, seekBy, togglePlay, player, dim, zoom, savedZoom, flashHud, chromeVisible, onToggleChrome, onShowChrome]);
 
   const videoStyle = useAnimatedStyle(() => ({
     transform: [{ scale: zoom.value }],

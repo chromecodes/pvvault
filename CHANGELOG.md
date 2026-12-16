@@ -5,6 +5,23 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.7] - 2026-12-16
+
+### Added
+- **Swipe to seek in videos** — a horizontal swipe on a playing video now
+  scrubs forward/backward (½ duration per full-width swipe) with a HUD
+  readout, committing on release. Pager swiping is disabled while a video is
+  active so the gesture can't page away mid-scrub; double-tap ±10s and the
+  seek bar are unchanged.
+
+### Fixed
+- **Viewer overlay now auto-hides during video playback** — the share /
+  favorite / close / menu / Info chrome (and the player's own controls,
+  now driven by the same visibility state) fade out after 3s idle during
+  videos and return on any tap. Previously the modal chrome never hid for
+  videos because the player never forwarded taps to it. Image viewing keeps
+  its tap-to-toggle behaviour.
+
 ## [1.3.6] - 2026-12-16
 
 ### Fixed

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, BackHandler, Modal, StyleSheet, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
 import { Image as ExpoImage } from 'expo-image';
@@ -52,6 +52,24 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
   const isFav = item ? (favOverrides[item.id] ?? !!item.favorite) : false;
   const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
   const showingOriginal = item ? !!showOriginal[item.id] : false;
+
+  const toggleChrome = useCallback(() => {
+    if (chrome) {
+      setUtilityOpen(false);
+      setEnhanceDrawerOpen(false);
+    }
+    setChrome((visible) => !visible);
+  }, [chrome]);
+  const showChrome = useCallback(() => setChrome(true), []);
+
+  // Videos: overlays (share/favorite/close/menu/info + player controls)
+  // auto-hide after 3s idle; any tap brings them back. Images keep their
+  // tap-to-toggle behaviour with no timer.
+  useEffect(() => {
+    if (!isVideo || !chrome || showActions || showInfo || utilityOpen || enhanceDrawerOpen) return;
+    const t = setTimeout(() => setChrome(false), 3000);
+    return () => clearTimeout(t);
+  }, [isVideo, chrome, showActions, showInfo, utilityOpen, enhanceDrawerOpen, page]);
 
   const toggleVersion = () => {
     if (!item) return;
@@ -259,6 +277,7 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
         <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, bgStyle]} />
         <PagerView
           style={styles.pager}
+          scrollEnabled={!isVideo}
           initialPage={index}
           pageMargin={10}
           onPageSelected={(event) => {
@@ -280,11 +299,10 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
                   shouldLoad={Math.abs(itemIndex - page) <= 1}
                   isActive={itemIndex === page}
                   displayUriOverride={showOriginal[vaultItem.id] ? null : upscale.enhancedUri(vaultItem.id)}
-                  onTap={() => {
-                    if (chrome) setUtilityOpen(false);
-                    setEnhanceDrawerOpen(false);
-                    setChrome((visible) => !visible);
-                  }}
+                  chromeVisible={chrome}
+                  onToggleChrome={toggleChrome}
+                  onShowChrome={showChrome}
+                  onTap={toggleChrome}
                   onDismissDrag={onDismissDrag}
                   onDismissEnd={onDismissEnd}
                 />

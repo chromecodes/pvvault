@@ -12,6 +12,10 @@ interface MediaPageProps {
   isActive: boolean;
   displayUriOverride?: string | null;
   onTap?: () => void;
+  /** Shared viewer-chrome visibility (video players auto-hide with it). */
+  chromeVisible?: boolean;
+  onToggleChrome?: () => void;
+  onShowChrome?: () => void;
   onDismissDrag?: (dy: number) => void;
   onDismissEnd?: (dy: number, vy: number) => void;
 }
@@ -19,7 +23,15 @@ interface MediaPageProps {
 export function ViewerMediaPage(props: MediaPageProps) {
   if (props.item.type === 'video') {
     if (!props.shouldLoad) return <View style={styles.center} />;
-    return <VideoPlayer item={props.item} isActive={props.isActive} />;
+    return (
+      <VideoPlayer
+        item={props.item}
+        isActive={props.isActive}
+        chromeVisible={props.chromeVisible ?? true}
+        onToggleChrome={props.onToggleChrome}
+        onShowChrome={props.onShowChrome}
+      />
+    );
   }
   return <ImagePage {...props} />;
 }
