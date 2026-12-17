@@ -5,6 +5,21 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-17
+
+### Added
+- **Durable video export jobs** — adjusted and codec-compatible transcodes now
+  run through a persistent single-worker queue that resumes unfinished jobs
+  after process restart and restores progress when the player reopens.
+- **Trim export controls** — set start/end positions from the player or export
+  the full video; derived MP4s can be played or shared while the original
+  remains untouched.
+
+### Fixed
+- Full-length exports no longer pass an accidental zero-millisecond end bound.
+- Transcoding respects container rotation metadata and uses the correct
+  external-video texture sampler.
+
 ## [1.4.1] - 2026-12-17
 
 ### Fixed

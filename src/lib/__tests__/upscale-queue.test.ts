@@ -194,7 +194,7 @@ describe('DB migration', () => {
     const tables = native.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[];
     expect(tables.some((r) => r.name === 'search_fts')).toBe(true);
     const userVersion = (native.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-    expect(userVersion).toBe(16);
+    expect(userVersion).toBe(17);
   });
 
   it('migrates from a populated v13 without touching search rows', async () => {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { useEvent } from 'expo';
+import * as Sharing from 'expo-sharing';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -23,7 +24,8 @@ import {
   type FitMode, type FixedRatio, type VideoAdjustment, type VideoSpeed,
 } from '@/lib/media-core';
 import { adjustedVideoView, codecWarningForMime, type AdjustedPositionEvent } from '@/lib/adjusted-video';
-import { derivedFileFor, hasDerivedCopy, transcodeVideoCopy } from '@/lib/video-transcode';
+import { derivedFileFor, hasDerivedCopy } from '@/lib/video-transcode';
+import { getVideoTranscodeJob, subscribeVideoTranscodeJobs, transcodeVideoCopy } from '@/lib/video-transcode-queue';
 import { SimilaritySlider } from './settings/SettingsPrimitives';
 
 const SPEEDS: VideoSpeed[] = [0.5, 1, 1.5, 2];
@@ -87,6 +89,16 @@ export function VideoPlayer({ item, isActive, chromeVisible = true, onToggleChro
   const [glKey, setGlKey] = useState(0);
   const [codecWarning, setCodecWarning] = useState<string | null>(null);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [trimState, setTrimState] = useState<{ itemId: string; startMs: number; endMs: number | null }>({
+    itemId: item.id, startMs: 0, endMs: null,
+  });
+  if (trimState.itemId !== item.id) {
+    setTrimState({ itemId: item.id, startMs: 0, endMs: null });
+  }
+  const trimStartMs = trimState.startMs;
+  const trimEndMs = trimState.endMs;
+  const trimActive = trimStartMs > 0 || trimEndMs !== null;
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const chrome = chromeVisible;
 
@@ -343,20 +355,91 @@ export function VideoPlayer({ item, isActive, chromeVisible = true, onToggleChro
     });
   }, [persistAdj]);
 
+  // Restore durable export status when the player remounts or another queue
+  // subscriber advances the job. Completed outputs never need re-encoding.
+  useEffect(() => {
+    let alive = true;
+    const applyJob = (job: Awaited<ReturnType<typeof getVideoTranscodeJob>>) => {
+      if (!alive) return;
+      if (!job) {
+        setExportProgress(null);
+        setExportError(null);
+        return;
+      }
+      if (job.status === 'queued' || job.status === 'running') {
+        setExportProgress(job.progress);
+        setExportError(null);
+      } else {
+        setExportProgress(null);
+        if (job.status === 'done') {
+          setHasDerived(true);
+          setExportError(null);
+        } else if (job.status === 'failed') {
+          setExportError(job.error ?? 'Export failed');
+        }
+      }
+    };
+    void getVideoTranscodeJob(item.id).then(applyJob).catch(() => undefined);
+    const unsubscribe = subscribeVideoTranscodeJobs((jobs) => {
+      applyJob(jobs.filter((job) => job.itemId === item.id).pop() ?? null);
+    });
+    return () => { alive = false; unsubscribe(); };
+  }, [item.id, setHasDerived]);
+
   const exportCopy = useCallback(async () => {
     if (exportProgress != null) return;
     setExportProgress(0);
+    setExportError(null);
     try {
-      await transcodeVideoCopy(item, adjRef.current, { onProgress: (p) => setExportProgress(p) });
+      await transcodeVideoCopy(item, adjRef.current, {
+        startMs: trimStartMs,
+        endMs: trimEndMs,
+        onProgress: (p) => setExportProgress(p),
+      });
       setHasDerived(true);
       setUseDerived(true);
       setExportProgress(null);
       flashHud({ kind: 'seek', value: 0, label: 'Copy ready' });
     } catch (err) {
+      const message = err instanceof Error ? err.message : 'Export failed';
       setExportProgress(null);
-      flashHud({ kind: 'seek', value: 0, label: err instanceof Error ? err.message : 'Export failed' });
+      setExportError(message);
+      flashHud({ kind: 'seek', value: 0, label: message });
     }
-  }, [exportProgress, item, flashHud, setHasDerived, setUseDerived]);
+  }, [exportProgress, item, trimStartMs, trimEndMs, flashHud, setHasDerived, setUseDerived]);
+
+  const shareDerivedCopy = useCallback(async () => {
+    try {
+      const file = derivedFileFor(item);
+      if (!file.exists) throw new Error('Adjusted copy is missing');
+      await Sharing.shareAsync(file.uri, { mimeType: 'video/mp4', dialogTitle: 'Share adjusted video' });
+    } catch (err) {
+      flashHud({ kind: 'seek', value: 0, label: err instanceof Error ? err.message : 'Share failed' });
+    }
+  }, [item, flashHud]);
+
+  const setTrimStart = () => {
+    const ms = Math.max(0, Math.round(positionRef.current * 1000));
+    const durationMs = Math.round(durationRef.current * 1000);
+    if (durationMs > 0 && ms >= durationMs) {
+      flashHud({ kind: 'seek', value: 0, label: 'Start must be before the video end' });
+      return;
+    }
+    if (trimEndMs !== null && ms >= trimEndMs) {
+      flashHud({ kind: 'seek', value: 0, label: 'Start must be before end' });
+      return;
+    }
+    setTrimState((current) => ({ ...current, startMs: ms }));
+  };
+
+  const setTrimEnd = () => {
+    const ms = Math.max(0, Math.round(positionRef.current * 1000));
+    if (ms <= trimStartMs) {
+      flashHud({ kind: 'seek', value: 0, label: 'End must be after start' });
+      return;
+    }
+    setTrimState((current) => ({ ...current, endMs: ms }));
+  };
 
   const retryPlayback = useCallback(() => {
     setGlError(null);
@@ -589,13 +672,33 @@ export function VideoPlayer({ item, isActive, chromeVisible = true, onToggleChro
                   <PanelBtn label={adj.flipH ? 'Flip H on' : 'Flip H'} onPress={() => updateAdj({ flipH: !adj.flipH })} />
                   <PanelBtn label={adj.flipV ? 'Flip V on' : 'Flip V'} onPress={() => updateAdj({ flipV: !adj.flipV })} />
                 </View>
+                <Text style={styles.panelLabel}>Trim export</Text>
+                <View style={styles.panelRow}>
+                  <PanelBtn label={`Start ${formatDuration(trimStartMs)}`} onPress={setTrimStart} />
+                  <PanelBtn label={trimEndMs === null ? 'End: full video' : `End ${formatDuration(trimEndMs)}`} onPress={setTrimEnd} />
+                  <PanelBtn label="Full video" onPress={() => setTrimState((current) => ({ ...current, startMs: 0, endMs: null }))} />
+                </View>
+                {trimActive ? (
+                  <Text style={styles.panelHint}>
+                    Export {formatDuration(trimStartMs)} – {trimEndMs === null ? 'source end' : formatDuration(trimEndMs)}; the original stays unchanged.
+                  </Text>
+                ) : null}
                 <View style={styles.panelRow}>
                   <PanelBtn label="Reset" onPress={() => persistAdj(sanitizeAdjustment({ ...IDENTITY_ADJUSTMENT, resumeMs: adjRef.current.resumeMs }))} />
                   {hasDerived ? (
-                    <PanelBtn label={useDerived ? 'Showing adjusted copy' : 'Show adjusted copy'} onPress={() => setUseDerived((v) => !v)} />
+                    <>
+                      <PanelBtn label={useDerived ? 'Showing adjusted copy' : 'Show adjusted copy'} onPress={() => setUseDerived((v) => !v)} />
+                      <PanelBtn label="Share adjusted copy" onPress={() => void shareDerivedCopy()} />
+                    </>
                   ) : null}
-                  <PanelBtn label={exportProgress != null ? `Exporting ${Math.round(exportProgress * 100)}%` : 'Export adjusted copy'} onPress={() => void exportCopy()} />
+                  <PanelBtn
+                    label={exportProgress != null
+                      ? `Exporting ${Math.round(exportProgress * 100)}%`
+                      : trimActive ? 'Export trimmed copy' : 'Export adjusted copy'}
+                    onPress={() => void exportCopy()}
+                  />
                 </View>
+                {exportError ? <Text style={styles.panelHint}>Export failed: {exportError}</Text> : null}
                 {useDerived ? <Text style={styles.panelHint}>Playing the exported copy (adjustments baked in).</Text> : null}
               </ScrollView>
             </View>

@@ -21,6 +21,7 @@ import { flushPendingPrefs, loadPrefs, useStoriesStore, useVaultStore } from '@/
 import { checkForApkUpdate } from '@/lib/apk-updates';
 import { resumeQueue, runEmbeddingSweep } from '@/lib/import-queue';
 import { resumeUpscaleQueue } from '@/lib/upscale-queue';
+import { resumeVideoTranscodeQueue } from '@/lib/video-transcode-queue';
 import { enforceCacheLimit } from '@/lib/storage-usage';
 import { diag, initDiagnostics, setDiagRoute } from '@/lib/diag-log';
 import { isKeepAliveRunning, syncKeepAliveState } from '@/lib/background-keepalive';
@@ -109,6 +110,8 @@ export default function RootLayout() {
         // v1.2: same for the batch upscale queue (re-queues crash orphans,
         // skips outputs already on disk, idles outside the run window).
         void resumeUpscaleQueue();
+        // 1.4.2: resume durable video exports left unfinished by process death.
+        void resumeVideoTranscodeQueue();
         // Trim managed caches to the user's Storage limit (best-effort).
         void enforceCacheLimit().catch(() => {});
         // Drain the search FTS backfill in yielded chunks (no-op when done).

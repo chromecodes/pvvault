@@ -132,7 +132,7 @@ describe('DB v15 migration', () => {
     const db = await dbMod.getDb();
 
     const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-    expect(version?.user_version).toBe(16);
+    expect(version?.user_version).toBe(17);
 
     const tables = await db.getAllAsync<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'story_build_cache'"
@@ -184,7 +184,7 @@ describe('DB v15 migration', () => {
     const db = await dbMod.getDb();
 
     const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-    expect(version?.user_version).toBe(16);
+    expect(version?.user_version).toBe(17);
 
     for (const table of ['import_queue', 'upscale_queue']) {
       const columns = await db.getAllAsync<{ name: string; dflt_value: string | null }>(

@@ -49,7 +49,7 @@ function rows(db: DatabaseSync, table: QueueTable): Record<string, { status: str
 }
 
 describe('launch queue recovery', () => {
-  for (const table of ['import_queue', 'upscale_queue'] as QueueTable[]) {
+  for (const table of ['import_queue', 'upscale_queue', 'video_transcode_queue'] as QueueTable[]) {
     it(`keeps cancel intent and requeues plain crash orphans (${table})`, async () => {
       const db = makeDb();
       seed(db, table);

@@ -467,7 +467,9 @@ private class VideoTranscoder(private val onProgress: (Double) -> Unit) {
     val srcH = fmt.getInteger(MediaFormat.KEY_HEIGHT)
     val durationUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
 
-    val metaRotation = 0 // container rotation applied by decoder surface in playback; transcode honours user rotation
+    // MediaCodec emits storage-oriented frames; bake the container's display
+    // rotation as well as the user's manual rotation into the output pixels.
+    val metaRotation = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) fmt.getInteger(MediaFormat.KEY_ROTATION) else 0
     val totalRotation = ((rotation + metaRotation) % 360 + 360) % 360
     val swapped = totalRotation == 90 || totalRotation == 270
     var outW = if (swapped) srcH else srcW
@@ -770,10 +772,10 @@ private class AdjustmentGlProgram {
       void main() { gl_Position = vec4(aPos, 0.0, 1.0); vUV = (uTexMatrix * vec4(aUV, 0.0, 1.0)).xy; }
     """.trimIndent()
     val fs = """
-      #extension GL_OES_texture_2d_from_external_texture : require
+      #extension GL_OES_EGL_image_external : require
       precision mediump float;
       varying vec2 vUV;
-      uniform sampler2D uTex;
+      uniform samplerExternalOES uTex;
       uniform float uBrightness;
       uniform float uContrast;
       uniform float uSaturation;

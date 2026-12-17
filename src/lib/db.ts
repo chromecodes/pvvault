@@ -21,7 +21,7 @@ import type {
  */
 
 const DB_NAME = 'pvvault.db';
-const DB_VERSION = 16;
+const DB_VERSION = 17;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -271,6 +271,30 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
         preset TEXT NOT NULL DEFAULT 'none',
         updated_at INTEGER NOT NULL DEFAULT 0
       );
+    `);
+  }
+  if (current < 17) {
+    // 1.4.2: durable video transcode jobs. A process-left running row is
+    // requeued by launch recovery; derived MP4s remain regenerable cache and
+    // neither jobs nor outputs are part of the vault backup format.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS video_transcode_queue (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL,
+        adjustment_json TEXT NOT NULL,
+        start_ms INTEGER NOT NULL DEFAULT 0,
+        end_ms INTEGER,
+        status TEXT NOT NULL DEFAULT 'queued',
+        progress REAL NOT NULL DEFAULT 0,
+        error TEXT,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_video_transcode_queue_status
+        ON video_transcode_queue(status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_video_transcode_queue_item
+        ON video_transcode_queue(item_id, created_at);
     `);
   }
   await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);

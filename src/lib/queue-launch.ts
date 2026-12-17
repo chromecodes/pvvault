@@ -1,7 +1,7 @@
 /**
  * Launch-time recovery for the persistent job queues.
  *
- * Both queue tables keep a row across process death. A row left `running` by a
+ * Queue tables keep a row across process death. A row left `running` by a
  * killed process is a crash orphan and goes back to `queued`; but if the user
  * had already pressed Cancel, the persisted intent must win — the job is marked
  * `canceled` instead of silently resuming (v1.2.5 / S4).
@@ -10,7 +10,7 @@
  * against `node:sqlite` without importing expo-sqlite or the native queues.
  */
 
-export type QueueTable = 'import_queue' | 'upscale_queue';
+export type QueueTable = 'import_queue' | 'upscale_queue' | 'video_transcode_queue';
 
 /** Minimal subset of expo-sqlite's database used here. */
 interface QueueLaunchDb {

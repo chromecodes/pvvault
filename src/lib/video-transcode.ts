@@ -5,6 +5,7 @@ import { withKeepAlive, updateKeepAlive } from './background-keepalive';
 import { waitForMemoryHeadroom } from './memory-limiter';
 import type { VaultItem } from './types';
 import type { VideoAdjustment } from './media-core';
+import type { VideoTrimRange } from './video-transcode-core';
 
 const Native = (() => {
   try {
@@ -17,12 +18,6 @@ const Native = (() => {
   }
 })();
 
-export interface TranscodeOptions {
-  startMs?: number;
-  endMs?: number;
-  onProgress?: (p: number) => void;
-}
-
 /** Derived (adjusted/transcoded) copy for an item: `derived/<id>.adj.mp4`. */
 export function derivedFileFor(item: VaultItem): File {
   return new File(vaultDerivedDir, `${item.id}.adj.mp4`);
@@ -32,49 +27,49 @@ export function hasDerivedCopy(item: VaultItem): boolean {
   try { return derivedFileFor(item).exists; } catch { return false; }
 }
 
-// Single-flight: transcodes are heavy (decode+encode); never run two.
-let inFlight: Promise<string> | null = null;
-
-/**
- * Transcodes a compatible/adjusted copy of a video (1.4.2). Bakes the
- * colour adjustment + rotation/flip into H.264, copies compatible AAC
- * audio, applies trim bounds. The original file is never modified.
- * Resolves with the derived file URI.
- */
-export function transcodeVideoCopy(item: VaultItem, adj: VideoAdjustment, opts: TranscodeOptions = {}): Promise<string> {
-  if (inFlight) return inFlight;
-  inFlight = runTranscode(item, adj, opts).finally(() => { inFlight = null; });
-  return inFlight;
+export interface ExecuteVideoTranscodeOptions extends VideoTrimRange {
+  /** Durable job id, used to route native progress to the correct worker. */
+  key: string;
+  onProgress?: (progress: number) => void;
 }
 
-async function runTranscode(item: VaultItem, adj: VideoAdjustment, opts: TranscodeOptions): Promise<string> {
+/**
+ * Execute one native transcode. Queueing, durability and caller completion are
+ * owned by video-transcode-queue.ts; this adapter owns only Expo/native/filesystem
+ * boundaries. The source is never modified.
+ */
+export async function executeVideoTranscode(
+  item: VaultItem,
+  adjustment: VideoAdjustment,
+  options: ExecuteVideoTranscodeOptions,
+): Promise<string> {
   if (!Native) throw new Error('Transcoder unavailable in this build');
   if (!vaultDerivedDir.exists) vaultDerivedDir.create({ intermediates: true, idempotent: true });
   const src = mediaFileFor(item);
   if (!src.exists) throw new Error('Source file missing');
   const out = derivedFileFor(item);
-  const key = `transcode-${item.id}`;
   const sub = Native.addListener('onTranscodeProgress', (ev) => {
-    if (ev.key !== key) return;
+    if (ev.key !== options.key) return;
     updateKeepAlive('video-transcode', { label: 'Transcoding video…', progress: ev.progress });
-    opts.onProgress?.(ev.progress);
+    options.onProgress?.(ev.progress);
   });
   try {
     return await withKeepAlive('video-transcode', { label: 'Transcoding video…' }, async () => {
       await waitForMemoryHeadroom('video-transcode');
       return Native.transcodeVideoAsync({
         srcPath: src.uri,
-        outPath: out.uri.replace('file://', ''),
-        key,
-        startMs: opts.startMs ?? 0,
-        endMs: opts.endMs ?? 0,
-        brightness: adj.brightness,
-        contrast: adj.contrast,
-        saturation: adj.saturation,
-        warmth: adj.warmth,
-        rotation: adj.rotation,
-        flipH: adj.flipH,
-        flipV: adj.flipV,
+        outPath: out.uri.replace(/^file:\/\//, ''),
+        key: options.key,
+        startMs: options.startMs,
+        // Null means source end. Do not send zero: native treats it as a real PTS.
+        ...(options.endMs == null ? {} : { endMs: options.endMs }),
+        brightness: adjustment.brightness,
+        contrast: adjustment.contrast,
+        saturation: adjustment.saturation,
+        warmth: adjustment.warmth,
+        rotation: adjustment.rotation,
+        flipH: adjustment.flipH,
+        flipV: adjustment.flipV,
       });
     });
   } finally {

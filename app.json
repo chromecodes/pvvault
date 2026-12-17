@@ -2,8 +2,8 @@
   "expo": {
     "name": "PVVault",
     "slug": "pvvault",
-    "version": "1.4.1",
-    "runtimeVersion": "1.4.1",
+    "version": "1.4.2",
+    "runtimeVersion": "1.4.2",
     "updates": {
       "enabled": true,
       "checkAutomatically": "ON_LOAD",
@@ -28,7 +28,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.pvvault.app",
-      "versionCode": 30,
+      "versionCode": 31,
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES",
         "android.permission.FOREGROUND_SERVICE",
