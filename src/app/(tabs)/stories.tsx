@@ -93,7 +93,9 @@ export default function StoriesScreen() {
               ? `Grouping by similarity…${
                   buildProgress ? ` ${Math.round(buildProgress.pct * 100)}%` : ''
                 }`
-              : `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · grouped by similarity`
+              : coverage && coverage.total > 0
+                ? `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · ${stories.reduce((sum, s) => sum + s.items.length, 0)} of ${coverage.total} images grouped`
+                : `${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} · grouped by similarity`
         }
         actions={
           <HeaderIconButton

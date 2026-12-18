@@ -58,6 +58,10 @@ export {
  * threshold semantics.
  */
 const HARD_INPUT_CAP = 12000; // memory guard: n·1280·4B ≈ 61MB of flat f32
+/** At or below this many images, cluster with exact all-pairs instead of
+ * the bucket/pivot approximation (which can miss pairs whose buckets'
+ * pivots are dissimilar). 600² / 2 pairs × 1280 dims stays interactive. */
+const EXACT_PAIR_LIMIT = 600;
 const BUCKET_TARGET = 192; // approx items per pivot bucket
 
 export function storyKeyOf(memberIds: string[]): string {
@@ -221,117 +225,133 @@ async function buildStoriesInner(
     return s;
   };
 
-  const P = Math.min(128, Math.max(8, Math.ceil(n / BUCKET_TARGET)));
-  const pivots: number[] = [];
-  for (let p = 0; p < P; p++) pivots.push(Math.floor((p * n) / P));
-
-  // 1. Assign every item to its most-similar pivot bucket. (0 → 25%)
-  const bucketOf = new Int32Array(n);
-  const bucketLists: number[][] = Array.from({ length: P }, () => []);
-  for (let i = 0; i < n; i++) {
-    let best = 0;
-    let bestDot = -2;
-    for (let p = 0; p < P; p++) {
-      const d = dotIdx(i, pivots[p]);
-      if (d > bestDot) {
-        bestDot = d;
-        best = p;
-      }
-    }
-    bucketOf[i] = best;
-    bucketLists[best].push(i);
-    if (i % 512 === 0) {
-      report((i / n) * 0.25, 'Grouping images');
-      await yieldToUI();
-    }
-  }
-  report(0.25, 'Grouping images');
-
-  // 2. Union-find within buckets — time-sliced: a visually-tight test set can
-  // funnel ALL items into one bucket, so yields must happen inside the pair
-  // loop (not just between buckets) or the UI thread freezes for minutes.
-  const BUCKET_MAX = 256;
-  const allBuckets: number[][] = [];
-  const allPivots: number[] = [...pivots];
-  const splitStack: { idxs: number[]; depth: number }[] = bucketLists.map((l) => ({
-    idxs: l,
-    depth: 0,
-  }));
-  report(0.28, 'Grouping images');
-  while (splitStack.length > 0) {
-    const { idxs, depth } = splitStack.pop()!;
-    if (idxs.length <= BUCKET_MAX || depth >= 3) {
-      if (idxs.length > 0) allBuckets.push(idxs);
-      continue;
-    }
-    // Split an oversized bucket with local sub-pivots (sampled from itself).
-    const subCount = Math.ceil(idxs.length / BUCKET_MAX);
-    const subPivots: number[] = [];
-    for (let s = 0; s < subCount; s++) subPivots.push(idxs[Math.floor((s * idxs.length) / subCount)]);
-    const subLists: number[][] = Array.from({ length: subCount }, () => []);
-    for (const i of idxs) {
-      let best = 0;
-      let bestDot = -2;
-      for (let s = 0; s < subCount; s++) {
-        const d = dotIdx(i, subPivots[s]);
-        if (d > bestDot) {
-          bestDot = d;
-          best = s;
-        }
-      }
-      subLists[best].push(i);
-    }
-    for (let s = 0; s < subCount; s++) {
-      allPivots.push(subPivots[s]); // leaf pivots participate in bridging
-      splitStack.push({ idxs: subLists[s], depth: depth + 1 });
-    }
-    await yieldToUI();
-  }
-
-  // 2b. Within-bucket pairs. (30% → 45%)
-  const estPairs = Math.max(
-    1,
-    allBuckets.reduce((s, l) => s + (l.length * (l.length - 1)) / 2, 0)
-  );
-  let pairChecks = 0;
-  for (const list of allBuckets) {
-    for (let a = 0; a < list.length; a++) {
-      for (let b = a + 1; b < list.length; b++) {
-        pairChecks++;
-        const i = list[a];
-        const j = list[b];
-        if (uf.find(i) === uf.find(j)) continue;
-        if (dotIdx(i, j) >= threshold) uf.union(i, j);
-        if (pairChecks % 8192 === 0) {
-          report(0.3 + 0.15 * (pairChecks / estPairs), 'Grouping images');
+  if (n <= EXACT_PAIR_LIMIT) {
+    report(0.25, 'Grouping images');
+    const totalPairs = Math.max(1, (n * (n - 1)) / 2);
+    let checked = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (uf.find(i) !== uf.find(j) && dotIdx(i, j) >= threshold) uf.union(i, j);
+        if (++checked % 8192 === 0) {
+          report(0.25 + 0.3 * (checked / totalPairs), 'Grouping images');
           await yieldToUI();
         }
       }
     }
-    await yieldToUI();
-  }
-  report(0.45, 'Grouping images');
+    report(ORDER_START, 'Ordering stories');
+  } else {
+    const P = Math.min(128, Math.max(8, Math.ceil(n / BUCKET_TARGET)));
+    const pivots: number[] = [];
+    for (let p = 0; p < P; p++) pivots.push(Math.floor((p * n) / P));
 
-  // 3. Bridge buckets: similar pivots merge their buckets, and every item is
-  // compared against foreign pivots so clusters reach across bucket borders.
-  // (45% → 55%)
-  for (let p = 0; p < allPivots.length; p++) {
-    for (let q = p + 1; q < allPivots.length; q++) {
-      if (dotIdx(allPivots[p], allPivots[q]) >= threshold) uf.union(allPivots[p], allPivots[q]);
+    // 1. Assign every item to its most-similar pivot bucket. (0 → 25%)
+    const bucketOf = new Int32Array(n);
+    const bucketLists: number[][] = Array.from({ length: P }, () => []);
+    for (let i = 0; i < n; i++) {
+      let best = 0;
+      let bestDot = -2;
+      for (let p = 0; p < P; p++) {
+        const d = dotIdx(i, pivots[p]);
+        if (d > bestDot) {
+          bestDot = d;
+          best = p;
+        }
+      }
+      bucketOf[i] = best;
+      bucketLists[best].push(i);
+      if (i % 512 === 0) {
+        report((i / n) * 0.25, 'Grouping images');
+        await yieldToUI();
+      }
     }
-  }
-  for (let i = 0; i < n; i++) {
-    for (const j of allPivots) {
-      if (i === j) continue;
-      if (uf.find(i) === uf.find(j)) continue;
-      if (dotIdx(i, j) >= threshold) uf.union(i, j);
-    }
-    if (i % 512 === 0) {
-      report(0.45 + 0.1 * (i / n), 'Grouping images');
+    report(0.25, 'Grouping images');
+
+    // 2. Union-find within buckets — time-sliced: a visually-tight test set can
+    // funnel ALL items into one bucket, so yields must happen inside the pair
+    // loop (not just between buckets) or the UI thread freezes for minutes.
+    const BUCKET_MAX = 256;
+    const allBuckets: number[][] = [];
+    const allPivots: number[] = [...pivots];
+    const splitStack: { idxs: number[]; depth: number }[] = bucketLists.map((l) => ({
+      idxs: l,
+      depth: 0,
+    }));
+    report(0.28, 'Grouping images');
+    while (splitStack.length > 0) {
+      const { idxs, depth } = splitStack.pop()!;
+      if (idxs.length <= BUCKET_MAX || depth >= 3) {
+        if (idxs.length > 0) allBuckets.push(idxs);
+        continue;
+      }
+      // Split an oversized bucket with local sub-pivots (sampled from itself).
+      const subCount = Math.ceil(idxs.length / BUCKET_MAX);
+      const subPivots: number[] = [];
+      for (let s = 0; s < subCount; s++) subPivots.push(idxs[Math.floor((s * idxs.length) / subCount)]);
+      const subLists: number[][] = Array.from({ length: subCount }, () => []);
+      for (const i of idxs) {
+        let best = 0;
+        let bestDot = -2;
+        for (let s = 0; s < subCount; s++) {
+          const d = dotIdx(i, subPivots[s]);
+          if (d > bestDot) {
+            bestDot = d;
+            best = s;
+          }
+        }
+        subLists[best].push(i);
+      }
+      for (let s = 0; s < subCount; s++) {
+        allPivots.push(subPivots[s]); // leaf pivots participate in bridging
+        splitStack.push({ idxs: subLists[s], depth: depth + 1 });
+      }
       await yieldToUI();
     }
+
+    // 2b. Within-bucket pairs. (30% → 45%)
+    const estPairs = Math.max(
+      1,
+      allBuckets.reduce((s, l) => s + (l.length * (l.length - 1)) / 2, 0)
+    );
+    let pairChecks = 0;
+    for (const list of allBuckets) {
+      for (let a = 0; a < list.length; a++) {
+        for (let b = a + 1; b < list.length; b++) {
+          pairChecks++;
+          const i = list[a];
+          const j = list[b];
+          if (uf.find(i) === uf.find(j)) continue;
+          if (dotIdx(i, j) >= threshold) uf.union(i, j);
+          if (pairChecks % 8192 === 0) {
+            report(0.3 + 0.15 * (pairChecks / estPairs), 'Grouping images');
+            await yieldToUI();
+          }
+        }
+      }
+      await yieldToUI();
+    }
+    report(0.45, 'Grouping images');
+
+    // 3. Bridge buckets: similar pivots merge their buckets, and every item is
+    // compared against foreign pivots so clusters reach across bucket borders.
+    // (45% → 55%)
+    for (let p = 0; p < allPivots.length; p++) {
+      for (let q = p + 1; q < allPivots.length; q++) {
+        if (dotIdx(allPivots[p], allPivots[q]) >= threshold) uf.union(allPivots[p], allPivots[q]);
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      for (const j of allPivots) {
+        if (i === j) continue;
+        if (uf.find(i) === uf.find(j)) continue;
+        if (dotIdx(i, j) >= threshold) uf.union(i, j);
+      }
+      if (i % 512 === 0) {
+        report(0.45 + 0.1 * (i / n), 'Grouping images');
+        await yieldToUI();
+      }
+    }
+    report(ORDER_START, 'Ordering stories');
   }
-  report(ORDER_START, 'Ordering stories');
 
   // Collect clusters with >= 2 members
   const clusters = new Map<number, VaultItem[]>();

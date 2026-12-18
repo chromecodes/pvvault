@@ -374,6 +374,105 @@ describe('reconcile', () => {
   });
 });
 
+describe('reconcile pending retention (1.4.5)', () => {
+  // Deterministic pseudo-random unit vectors in 256 dims: pairwise dots
+  // stay well below the 0.85 threshold, so every frame is a true single.
+  const randVec = (seed: { s: number }, dim = 256): Float32Array => {
+    const v = new Float32Array(dim);
+    let norm = 0;
+    for (let i = 0; i < dim; i++) {
+      seed.s = (seed.s * 1103515245 + 12345) & 0x7fffffff;
+      v[i] = seed.s / 0x7fffffff - 0.5;
+      norm += v[i] * v[i];
+    }
+    const inv = 1 / Math.sqrt(norm);
+    for (let i = 0; i < dim; i++) v[i] *= inv;
+    return v;
+  };
+
+  it('retains singles beyond the old 200 cap and pairs the oldest with a new frame', async () => {
+    const seed = { s: 987654321 };
+    const N = 250;
+    const items: VaultItem[] = [];
+    const vectors = new Map<string, Float32Array>();
+    for (let i = 0; i < N; i++) {
+      const id = `s${i}`;
+      items.push(item(id, i)); // s0 oldest
+      vectors.set(id, randVec(seed));
+    }
+    const partner = new Float32Array(vectors.get('s0')!);
+    partner[0] += 0.01;
+    const partnerItem = item('partner', N);
+    items.push(partnerItem);
+    vectors.set('partner', partner);
+    const pending = items.slice(0, N).map((i) => i.id).reverse(); // newest first, as persisted
+
+    const out = await reconcile(
+      [],
+      [],
+      [{ item: partnerItem, vec: partner }],
+      baseOpts(vectors, items, { pending })
+    );
+    expect(out.stories).toHaveLength(1);
+    expect(new Set(out.stories[0].items)).toEqual(new Set(['s0', 'partner']));
+    // All other singles retained — no silent drop at 200.
+    expect(out.pending).toHaveLength(N - 1);
+    expect(out.pending).toContain('s1');
+  });
+
+  it('heals a dropped single by pairing it with a retained pending single', async () => {
+    const H = item('H', 1);
+    const P = item('P', 2);
+    const vectors = new Map([
+      ['H', vec(1, 0)],
+      ['P', vec(0.99, 0.1)],
+    ]);
+    const out = await reconcile(
+      [],
+      [],
+      [],
+      baseOpts(vectors, [H, P], { pending: ['P', 'H'], healIds: ['H'] })
+    );
+    expect(out.stories).toHaveLength(1);
+    expect(new Set(out.stories[0].items)).toEqual(new Set(['H', 'P']));
+    expect(out.pending).toEqual([]);
+  });
+
+  it('does not pair two heal ids with each other (full rebuild rechecks those)', async () => {
+    const H1 = item('H1', 1);
+    const H2 = item('H2', 2);
+    const vectors = new Map([
+      ['H1', vec(1, 0)],
+      ['H2', vec(0.99, 0.1)],
+    ]);
+    const out = await reconcile(
+      [],
+      [],
+      [],
+      baseOpts(vectors, [H1, H2], { pending: ['H2', 'H1'], healIds: ['H1', 'H2'] })
+    );
+    expect(out.stories).toEqual([]);
+    expect(new Set(out.pending)).toEqual(new Set(['H1', 'H2']));
+  });
+
+  it('does not re-pair two established pending singles without a fresh frame', async () => {
+    const P1 = item('P1', 1);
+    const P2 = item('P2', 2);
+    const vectors = new Map([
+      ['P1', vec(1, 0)],
+      ['P2', vec(0.99, 0.1)],
+    ]);
+    const out = await reconcile(
+      [],
+      [],
+      [],
+      baseOpts(vectors, [P1, P2], { pending: ['P2', 'P1'] })
+    );
+    expect(out.stories).toEqual([]);
+    expect(new Set(out.pending)).toEqual(new Set(['P1', 'P2']));
+  });
+});
+
 describe('toCachedStory', () => {
   it('persists ids, sanitizes groups and filters pins to members', () => {
     const members = [item('A'), item('B'), item('C')];

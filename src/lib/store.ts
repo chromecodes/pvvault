@@ -533,10 +533,15 @@ export const useStoriesStore = create<StoriesState>((set) => {
     const removed = [...cachedIds].filter((id) => !universeSet.has(id));
     const knownSet = new Set(previous.known);
     const addedIds = universe.filter((id) => !knownSet.has(id));
+    // Legacy heal (1.4.5): ids earlier payloads marked known but left out
+    // of both stories and pending (the old 200-cap drops). They are still
+    // embedded and in the universe — feed them back as heal candidates so
+    // one incremental pass re-admits them to pending (uncapped now).
+    const droppedIds = previous.known.filter((id) => universeSet.has(id) && !cachedIds.has(id));
 
     if (deltaRequiresFullBuild(addedIds.length, cachedIds.size)) return false;
 
-    if (addedIds.length === 0 && removed.length === 0) {
+    if (addedIds.length === 0 && removed.length === 0 && droppedIds.length === 0) {
       // Only images the build never clustered changed (e.g. beyond the memory
       // cap): refresh the known set + digest, keep stories untouched.
       const meta = buildMeta(args.threshold, args.pinSimilarity, digest);
@@ -555,6 +560,7 @@ export const useStoriesStore = create<StoriesState>((set) => {
       for (const id of s.pins) needVecIds.add(id);
     }
     for (const id of previous.pending) needVecIds.add(id);
+    for (const id of droppedIds) needVecIds.add(id);
     for (const id of addedIds) needVecIds.add(id);
     const vectors = new Map<string, Float32Array>();
     for (const row of await getImageEmbeddingsByIds([...needVecIds])) {
@@ -562,6 +568,7 @@ export const useStoriesStore = create<StoriesState>((set) => {
     }
 
     const metaIds = new Set<string>(cachedIds);
+    for (const id of droppedIds) metaIds.add(id);
     for (const id of addedIds) metaIds.add(id);
     const itemRows = await listItemsByIds([...metaIds].filter((id) => universeSet.has(id)));
     const itemById = new Map(itemRows.map((row) => [row.id, row]));
@@ -577,7 +584,8 @@ export const useStoriesStore = create<StoriesState>((set) => {
       threshold: args.threshold,
       pinSimilarity: args.pinSimilarity,
       nextTitle: previous.nextTitle,
-      pending: previous.pending,
+      pending: [...previous.pending, ...droppedIds],
+      healIds: droppedIds,
       itemById,
       vectors,
       idFor: storyKeyOf,

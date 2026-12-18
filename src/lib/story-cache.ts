@@ -12,14 +12,21 @@ import type { Story, VaultItem } from './types';
  */
 
 /** Bump whenever clustering/ordering semantics change (forces one full rebuild). */
-export const STORY_ALGO_VERSION = 2;
+export const STORY_ALGO_VERSION = 3;
 /** Embedding model identity; a model swap invalidates the cache. */
 export const EMBEDDING_MODEL_ID = 'mobilenet_v2_fv/1280';
 
 /** Representative frames used to match future imports (pins + group heads + spread). */
-export const MAX_REPS = 8;
-/** Embedded singles kept out of stories; newest N are remembered. */
-export const PENDING_CAP = 200;
+export const MAX_REPS = 16;
+/**
+ * Embedded singles kept out of stories. Ids-only payload: retaining every
+ * single costs ~36 bytes each, and dropping them (old cap 200) silently
+ * excluded older singles from ever pairing again — `known` still marked
+ * them processed. The cap now only guards pathological payloads; the
+ * delta pair restriction in reconcile() keeps incremental cost bounded
+ * regardless of pending size.
+ */
+export const PENDING_CAP = 100000;
 /** Above this many new images a full rebuild is cheaper and more accurate. */
 export const MAX_INCREMENTAL_ADDS = 500;
 /** Above this fraction of cached members a full rebuild is safer. */
@@ -305,6 +312,15 @@ export interface ReconcileOptions {
   nextTitle: number;
   /** Embedded singles from the previous payload. */
   pending: readonly string[];
+  /**
+   * Legacy dropped singles being healed this pass (1.4.5): ids that prior
+   * payloads left out of both stories and pending (pre-uncap payloads).
+   * The store merges them into `pending`; pairs with exactly one heal id
+   * are rechecked so a dropped single can still pair with a retained
+   * single or a new frame. Heal×heal pairs are skipped (both were already
+   * measured dissimilar in their day; a full rebuild rechecks them).
+   */
+  healIds?: readonly string[];
   /** Item metadata for pending + added ids (and anything else available). */
   itemById: ReadonlyMap<string, VaultItem>;
   /** L2-normalized vectors for reps, pins, pending and added ids. */
@@ -508,14 +524,25 @@ export async function reconcile(
   };
   for (const id of candidateIds) parent.set(id, id);
 
+  // Pair restriction (1.4.5): pending×pending pairs were already measured
+  // (in)similar when they became singles, at this same threshold — only
+  // pairs involving a fresh frame (unmatched additions, stranded
+  // survivors) or exactly one heal id can produce a new edge. This keeps
+  // delta clustering O(pending × fresh) instead of O(pending²), which is
+  // what allows the pending list to be uncapped.
+  const fresh = new Set<string>([...unmatched, ...stranded]);
+  const heal = new Set<string>(opts.healIds ?? []);
   let pairChecks = 0;
   for (let i = 0; i < candidateIds.length; i++) {
     const a = opts.vectors.get(candidateIds[i]);
     if (!a) continue;
     for (let j = i + 1; j < candidateIds.length; j++) {
-      const b = opts.vectors.get(candidateIds[j]);
+      const idA = candidateIds[i];
+      const idB = candidateIds[j];
+      if (!fresh.has(idA) && !fresh.has(idB) && heal.has(idA) === heal.has(idB)) continue;
+      const b = opts.vectors.get(idB);
       if (!b) continue;
-      if (dot(a, b) >= opts.threshold) union(candidateIds[i], candidateIds[j]);
+      if (dot(a, b) >= opts.threshold) union(idA, idB);
       if (++pairChecks % 8192 === 0) await yieldToUI();
     }
   }

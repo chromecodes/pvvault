@@ -5,6 +5,16 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-18
+
+### Fixed
+- **Stories now include related images they used to miss** — small
+  libraries (≤600 indexed images) cluster with exact all-pairs matching
+  instead of the bucket approximation that could lose pairs; singles are
+  no longer dropped after 200, so older ungrouped images can pair with
+  later imports; the Stories header now shows how many of your images are
+  grouped ("N of M images grouped").
+
 ## [1.4.4] - 2026-12-18
 
 ### Added
