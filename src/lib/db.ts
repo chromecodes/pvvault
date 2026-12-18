@@ -543,14 +543,18 @@ export async function insertDiagRows(
 ): Promise<void> {
   if (rows.length === 0) return;
   const db = await getDb();
-  await db.withTransactionAsync(async () => {
-    for (const r of rows) {
-      await db.runAsync(
-        'INSERT INTO diag_log (ts, lvl, tag, msg, route, data) VALUES (?, ?, ?, ?, ?, ?)',
-        [r.ts, r.lvl, r.tag, r.msg, r.route ?? null, r.data ? JSON.stringify(r.data) : null]
-      );
-    }
-  });
+  // Deliberately NO transaction (1.4.4): this flush runs every 3s on the
+  // shared connection, and its BEGIN…COMMIT used to steal/commit other
+  // features' open transactions mid-flight (measured: vault wipe failed
+  // with "cannot commit - no transaction is active"). Plain inserts join
+  // any ambient transaction harmlessly; a partial batch on kill just
+  // loses tail entries, which a flight recorder can live with.
+  for (const r of rows) {
+    await db.runAsync(
+      'INSERT INTO diag_log (ts, lvl, tag, msg, route, data) VALUES (?, ?, ?, ?, ?, ?)',
+      [r.ts, r.lvl, r.tag, r.msg, r.route ?? null, r.data ? JSON.stringify(r.data) : null]
+    );
+  }
 }
 
 export async function recentDiag(limit: number): Promise<DiagRow[]> {
@@ -710,8 +714,27 @@ export async function deleteItemRows(ids: string[]): Promise<void> {
 
 export async function clearAllItems(): Promise<void> {
   const db = await getDb();
-  await db.runAsync('DELETE FROM items');
-  await db.runAsync('DELETE FROM video_adjustments');
+  // One transaction (1.4.4). ROOT CAUSE of the hanging wipe: the FTS5
+  // delete trigger (`DELETE FROM search_fts WHERE item_id = old.id`) fires
+  // per item, and `item_id` is UNINDEXED — every firing is a full scan of
+  // the FTS table. Wiping ~9k items is therefore O(n²) full scans with
+  // SQLCipher re-decrypting pages on eviction (measured: >10 min at ~117%
+  // CPU in sqlite3_step, zero progress). Emptying search_fts wholesale
+  // first is a single pass; the per-row trigger then scans an empty table.
+  // Folders go too — a wipe is a wipe.
+  // Shared-connection transaction. Safe from diag-flush interference since
+  // 1.4.4 because insertDiagRows no longer issues its own BEGIN/COMMIT
+  // (its commits used to steal non-exclusive transactions mid-flight:
+  // "cannot commit - no transaction is active").
+  await db.withTransactionAsync(async () => {
+    const fts = await db.getFirstAsync<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'search_fts'"
+    );
+    if (fts) await db.runAsync('DELETE FROM search_fts');
+    await db.runAsync('DELETE FROM items');
+    await db.runAsync('DELETE FROM video_adjustments');
+    await db.runAsync('DELETE FROM folders');
+  });
 }
 
 export interface VaultStats {
@@ -1346,8 +1369,14 @@ export async function clearDerivedState(): Promise<void> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
     await db.runAsync('DELETE FROM story_build_cache');
+    await db.runAsync('DELETE FROM story_pins');
+    await db.runAsync('DELETE FROM story_orders');
+    await db.runAsync('DELETE FROM story_merges');
     await db.runAsync('DELETE FROM import_queue');
     await db.runAsync('DELETE FROM import_queue_entries');
     await db.runAsync('DELETE FROM upscale_queue');
+    // 1.4.4: the transcode queue was missing here — reachable jobs for
+    // deleted items resurrected on the next launch resume.
+    await db.runAsync('DELETE FROM video_transcode_queue');
   });
 }

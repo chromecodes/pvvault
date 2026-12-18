@@ -1,6 +1,7 @@
 import { AppState, type AppStateStatus } from 'react-native';
+import { Directory } from 'expo-file-system';
 import { getNativeVersionInfo } from './apk-updates';
-import { insertDiagRows, pruneDiag, type DiagRow } from './db';
+import { getSetting, insertDiagRows, pruneDiag, setSetting, type DiagRow } from './db';
 
 /**
  * On-device flight recorder.
@@ -211,6 +212,42 @@ export async function initDiagnostics(): Promise<void> {
 
 export function ringSnapshot(): DiagEntry[] {
   return [...ring];
+}
+
+const SAVE_DIR_KEY = 'diagnostics.saveDirUri';
+
+/**
+ * Log-reading pathway (1.4.4): writes the diagnostics export to a
+ * user-picked folder (SAF — e.g. Downloads), persisted across saves. A file
+ * in shared storage (Downloads) can be pulled off the device with plain
+ * `adb pull` — no root, no debuggable build, no share-sheet dance. (Writing
+ * to the app-specific external dir instead is blocked by expo-file-system's
+ * permission layer: "Missing 'READ' permission".) Each save gets a fresh
+ * timestamped filename so no delete/overwrite permission is needed.
+ * Resolves the saved file's uri.
+ */
+export async function saveDiagnosticsToExternalFile(): Promise<string> {
+  let dir: Directory | null = null;
+  const savedUri = await getSetting(SAVE_DIR_KEY).catch(() => null);
+  if (savedUri) {
+    try {
+      const candidate = new Directory(savedUri);
+      if (candidate.exists) dir = candidate;
+    } catch {
+      dir = null;
+    }
+    if (!dir) await setSetting(SAVE_DIR_KEY, '').catch(() => {});
+  }
+  if (!dir) {
+    dir = await Directory.pickDirectoryAsync();
+    await setSetting(SAVE_DIR_KEY, dir.uri).catch(() => {});
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = dir.createFile(`pvvault-diag-${stamp}.log`, 'text/plain');
+  const text = `PVVault diagnostics export\n\n${await exportDiagnostics()}`;
+  await file.write(text);
+  diag.info('storage', 'diagnostics saved to folder file', { uri: file.uri });
+  return file.uri;
 }
 
 export async function exportDiagnostics(): Promise<string> {

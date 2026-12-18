@@ -688,18 +688,57 @@ function clearWorkCaches(): void {
   } catch {}
 }
 
-/** Nuclear option: remove every vault file + row + decrypted cache. */
-export async function wipeVault(): Promise<void> {
-  const { clearAllItems, clearDerivedState } = await import('./db');
-  await clearDerivedState();
-  await clearAllItems();
-  clearWorkCaches();
-  if (vaultDir.exists) {
+/**
+ * Nuclear option: remove every vault file + row + decrypted cache.
+ *
+ * Order matters (1.4.4): the old procedure listed up to ~9k items and
+ * unlinked files one by one *before* touching the DB, so a stall in its
+ * first DB reads (shared SQLCipher connection queued behind background
+ * work) left "Deleting vault…" spinning forever with nothing deleted and
+ * the gallery unchanged. Now: cancel background writers, clear all rows
+ * in DB transactions and notify the UI immediately (`onDbCleared`), then
+ * delete the whole vault directory recursively — no per-item loop, no
+ * per-item list query. Every step is diag-logged so a future hang is
+ * pinpointable from the saved log.
+ */
+export async function wipeVault(onDbCleared?: () => void): Promise<void> {
+  const { diag, diagSpan } = await import('./diag-log');
+  await diagSpan('wipe', 'vault wipe', undefined, async () => {
     try {
-      vaultDir.delete();
+      (await import('./embeddings')).cancelBackfill();
     } catch {}
-  }
-  ensureVaultDirs();
+    try {
+      await (await import('./upscale-queue')).cancelAllJobs();
+    } catch {}
+    try {
+      const iq = await import('./import-queue');
+      for (const job of iq.useImportQueueStore.getState().jobs) {
+        if (job.status === 'queued' || job.status === 'running') {
+          await iq.cancelJob(job.id).catch(() => {});
+        }
+      }
+    } catch {}
+    diag.info('wipe', 'background writers cancelled');
+
+    const { clearAllItems, clearDerivedState } = await import('./db');
+    await clearDerivedState();
+    diag.info('wipe', 'derived state cleared');
+    await clearAllItems();
+    diag.info('wipe', 'items cleared');
+    onDbCleared?.();
+
+    clearWorkCaches();
+    diag.info('wipe', 'app cache cleared');
+    if (vaultDir.exists) {
+      try {
+        vaultDir.delete();
+      } catch (e) {
+        diag.warn('wipe', `vaultDir delete failed: ${String(e)}`);
+      }
+    }
+    ensureVaultDirs();
+    diag.info('wipe', 'vault dir recreated');
+  });
 }
 
 export function vaultSizeBytes(): number {

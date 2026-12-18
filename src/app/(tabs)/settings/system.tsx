@@ -5,7 +5,7 @@ import Constants from 'expo-constants';
 import { File, Paths } from 'expo-file-system';
 import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
-import { exportDiagnostics } from '@/lib/diag-log';
+import { exportDiagnostics, saveDiagnosticsToExternalFile } from '@/lib/diag-log';
 import { openBatteryExemption, openNotificationSettings } from '@/lib/background-keepalive';
 import { checkForAppUpdate, downloadAndApplyAppUpdate, getUpdateStatus } from '@/lib/updates';
 import {
@@ -33,7 +33,7 @@ export default function SystemSettings() {
   const apkUpdateUrl = useVaultStore((state) => state.apkUpdateUrl);
   const setApkUpdateUrl = useVaultStore((state) => state.setApkUpdateUrl);
   const [urlModalVisible, setUrlModalVisible] = useState(false);
-  const [diagBusy, setDiagBusy] = useState<'copy' | 'share' | null>(null);
+  const [diagBusy, setDiagBusy] = useState<'copy' | 'share' | 'save' | null>(null);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
   const [backgroundMessage, setBackgroundMessage] = useState<string | null>(null);
 
@@ -107,6 +107,14 @@ export default function SystemSettings() {
       const text = await exportDiagText();
       await Clipboard.setStringAsync(text);
       setDiagMessage(`Copied ${text.split('\n').length - 2} log lines to clipboard`);
+    } catch (error) { setDiagMessage(String(error instanceof Error ? error.message : error)); }
+    finally { setDiagBusy(null); }
+  };
+  const onSaveDiag = async () => {
+    setDiagBusy('save');
+    try {
+      const uri = await saveDiagnosticsToExternalFile();
+      setDiagMessage(`Saved log to ${uri}`);
     } catch (error) { setDiagMessage(String(error instanceof Error ? error.message : error)); }
     finally { setDiagBusy(null); }
   };
@@ -204,6 +212,9 @@ export default function SystemSettings() {
             </Pressable>
             <Pressable accessibilityRole="button" accessibilityState={{ disabled: diagBusy !== null, busy: diagBusy === 'share' }} style={[styles.secondaryBtn, diagBusy !== null && styles.optionDisabled]} onPress={() => void onShareDiag()} disabled={diagBusy !== null}>
               {diagBusy === 'share' ? <ActivityIndicator size="small" color={colors.accent} /> : <Ionicons name="share-outline" size={16} color={colors.accent} />}<Text style={styles.secondaryBtnText}>Share log file</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Save log file on device" accessibilityState={{ disabled: diagBusy !== null, busy: diagBusy === 'save' }} style={[styles.secondaryBtn, diagBusy !== null && styles.optionDisabled]} onPress={() => void onSaveDiag()} disabled={diagBusy !== null}>
+              {diagBusy === 'save' ? <ActivityIndicator size="small" color={colors.accent} /> : <Ionicons name="save-outline" size={16} color={colors.accent} />}<Text style={styles.secondaryBtnText}>{diagBusy === 'save' ? 'Saving…' : 'Save log on device'}</Text>
             </Pressable>
           </View>
         </SettingsGroup>

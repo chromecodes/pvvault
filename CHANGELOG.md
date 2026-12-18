@@ -5,6 +5,21 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-18
+
+### Added
+- **Readable diagnostics log pathway** — System settings gains "Save log on
+  device", writing a timestamped diagnostics export to a folder you pick
+  (e.g. Downloads — pull it with `adb pull`, no root or debuggable build
+  needed).
+
+### Fixed
+- **Vault wipe no longer hangs** — deleting ~9k items used to spin forever
+  in the search-index delete trigger (an unindexed full scan per item);
+  the wipe now empties the index wholesale, clears rows in one
+  transaction, cancels background queues first, and empties the gallery
+  immediately. The transcode queue is also cleared on wipe now.
+
 ## [1.4.3] - 2026-12-17
 
 ### Fixed

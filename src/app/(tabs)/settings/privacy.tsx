@@ -7,8 +7,7 @@ import * as ScreenCapture from 'expo-screen-capture';
 import { BACKUP_MIME, exportVaultBackup, restoreVaultBackup } from '@/lib/backup';
 import { applyCapturePolicy } from '@/lib/screen-capture-policy';
 import { loadPrefs, useStoriesStore, useVaultStore } from '@/lib/store';
-import { deleteItemFiles, ensureVaultDirs, wipeVault } from '@/lib/vault';
-import type { VaultItem } from '@/lib/types';
+import { ensureVaultDirs, wipeVault } from '@/lib/vault';
 import { colors } from '@/lib/theme';
 import { TextInputModal } from '@/components/TextInputModal';
 import { SettingsDetailScreen } from '@/components/settings/SettingsDetailScreen';
@@ -118,18 +117,19 @@ export default function PrivacySettings() {
                 void (async () => {
                   setBusy(true);
                   try {
-                    const { listItems, clearAllItems } = await import('@/lib/db');
-                    const all: VaultItem[] = [
-                      ...(await listItems('image', 'dateAdded', 'desc')),
-                      ...(await listItems('video', 'dateAdded', 'desc')),
-                    ];
-                    await deleteItemFiles(all);
-                    await clearAllItems();
-                    await wipeVault();
+                    // wipeVault owns the whole procedure (cancel writers →
+                    // DB clear → immediate UI bump → files/cache). It must
+                    // not be preceded by per-item listing/deletion here.
+                    await wipeVault(() => {
+                      useStoriesStore.getState().reset();
+                      bump();
+                    });
                     useStoriesStore.getState().reset();
                     ensureVaultDirs();
                     bump();
                     Alert.alert('Vault deleted', 'The vault is now empty.');
+                  } catch (e) {
+                    Alert.alert('Delete failed', String(e instanceof Error ? e.message : e));
                   } finally {
                     setBusy(false);
                   }
