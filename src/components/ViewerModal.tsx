@@ -281,42 +281,62 @@ export function ViewerModal({ items, index, onClose, onUseAsSource, onMoveReques
         * direct child so pinch/pan/tap gestures attach (1.2.6 regression fix). */}
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, bgStyle]} />
-        <PagerView
-          style={styles.pager}
-          scrollEnabled={!isVideo}
-          initialPage={index}
-          pageMargin={10}
-          onPageSelected={(event) => {
-            setPage(event.nativeEvent.position);
-            setShowActions(false);
-            setUtilityOpen(false);
-            setEnhanceDrawerOpen(false);
-          }}
-        >
-          {items.map((vaultItem, itemIndex) => {
-            const near = Math.abs(itemIndex - page) <= 2;
-            // Far pages remain inert plain views: no per-item animated style or
-            // media allocation for large vaults (1.2.2 memory fix).
-            if (!near) return <View key={vaultItem.id} style={styles.pageWrap} />;
-            return (
-              <Animated.View key={vaultItem.id} style={[styles.pageWrap, pageStyle]}>
-                <ViewerMediaPage
-                  item={vaultItem}
-                  shouldLoad={Math.abs(itemIndex - page) <= 1}
-                  isActive={itemIndex === page}
-                  displayUriOverride={showOriginal[vaultItem.id] ? null : upscale.enhancedUri(vaultItem.id)}
-                  chromeVisible={chrome}
-                  onToggleChrome={toggleChrome}
-                  onShowChrome={showChrome}
-                  onTap={toggleChrome}
-                  onDismissDrag={onDismissDrag}
-                  onDismissEnd={onDismissEnd}
-                  onDeleteRequest={vaultItem.id === item?.id ? onDelete : undefined}
-                />
-              </Animated.View>
-            );
-          })}
-        </PagerView>
+        {isVideo && item ? (
+          // A disabled Android PagerView still intercepts the touch path to
+          // RN buttons (including chrome above it). Videos already own their
+          // horizontal scrub gesture, so mount only the active page directly.
+          <Animated.View key={item.id} style={[styles.pageWrap, pageStyle]}>
+            <ViewerMediaPage
+              item={item}
+              shouldLoad
+              isActive
+              displayUriOverride={showOriginal[item.id] ? null : upscale.enhancedUri(item.id)}
+              chromeVisible={chrome}
+              onToggleChrome={toggleChrome}
+              onShowChrome={showChrome}
+              onTap={toggleChrome}
+              onDismissDrag={onDismissDrag}
+              onDismissEnd={onDismissEnd}
+              onDeleteRequest={onDelete}
+            />
+          </Animated.View>
+        ) : (
+          <PagerView
+            style={styles.pager}
+            initialPage={index}
+            pageMargin={10}
+            onPageSelected={(event) => {
+              setPage(event.nativeEvent.position);
+              setShowActions(false);
+              setUtilityOpen(false);
+              setEnhanceDrawerOpen(false);
+            }}
+          >
+            {items.map((vaultItem, itemIndex) => {
+              const near = Math.abs(itemIndex - page) <= 2;
+              // Far pages remain inert plain views: no per-item animated style or
+              // media allocation for large vaults (1.2.2 memory fix).
+              if (!near) return <View key={vaultItem.id} style={styles.pageWrap} />;
+              return (
+                <Animated.View key={vaultItem.id} style={[styles.pageWrap, pageStyle]}>
+                  <ViewerMediaPage
+                    item={vaultItem}
+                    shouldLoad={Math.abs(itemIndex - page) <= 1}
+                    isActive={itemIndex === page}
+                    displayUriOverride={showOriginal[vaultItem.id] ? null : upscale.enhancedUri(vaultItem.id)}
+                    chromeVisible={chrome}
+                    onToggleChrome={toggleChrome}
+                    onShowChrome={showChrome}
+                    onTap={toggleChrome}
+                    onDismissDrag={onDismissDrag}
+                    onDismissEnd={onDismissEnd}
+                    onDeleteRequest={vaultItem.id === item?.id ? onDelete : undefined}
+                  />
+                </Animated.View>
+              );
+            })}
+          </PagerView>
+        )}
 
         {item && !isVideo ? (
           <ViewerStatusPill

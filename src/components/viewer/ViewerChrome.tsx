@@ -48,7 +48,7 @@ export function ViewerChrome(props: ViewerChromeProps) {
       pointerEvents={props.visible ? 'box-none' : 'none'}
       accessibilityElementsHidden={!props.visible}
       importantForAccessibility={props.visible ? 'auto' : 'no-hide-descendants'}
-      style={[StyleSheet.absoluteFill, animatedStyle]}
+      style={[StyleSheet.absoluteFill, animatedStyle, styles.touchLayer]}
     >
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
         <ViewerIconButton icon="close" label="Close viewer" onPress={props.onClose} />
@@ -169,6 +169,9 @@ export function ViewerStatusPill({
 }
 
 const styles = StyleSheet.create({
+  // Keep the interactive chrome above the native video/gesture surface on
+  // Android; visual ordering alone did not guarantee touch ordering.
+  touchLayer: { zIndex: 20 },
   topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingBottom: 8 },
   topActions: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto' },
   countWrap: { position: 'absolute', left: 0, right: 0, bottom: 8, alignItems: 'center', justifyContent: 'center' },

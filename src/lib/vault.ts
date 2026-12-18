@@ -665,21 +665,25 @@ export async function deleteItemFiles(items: VaultItem[]): Promise<void> {
   }
 }
 
-/** Best-effort removal of transient work dirs the wipe must not leave behind. */
+/**
+ * Best-effort removal of the entire OS app cache. Nothing durable lives in
+ * `Paths.cache` (queued import archives were moved to the documents dir
+ * precisely because Android may clear cache at will), while vault-derived
+ * decrypted artifacts DO accumulate there: the ~1 GB native image cache,
+ * image-manipulator/transcode temps, zip staging, backup staging and
+ * downloaded update APKs. A vault wipe must not leave any of it behind —
+ * clearing only the zip/stories work dirs left Storage's "Other cache"
+ * showing ~1 GB of (decrypted) vault imagery after the vault was deleted.
+ * Everything here regenerates or re-downloads on demand.
+ */
 function clearWorkCaches(): void {
   try {
     const cache = new Directory(Paths.cache);
     if (!cache.exists) return;
     for (const child of cache.list()) {
-      if (
-        child.name.startsWith('zip-import-') ||
-        child.name === 'zip-queue-src' ||
-        child.name === 'stories'
-      ) {
-        try {
-          child.delete();
-        } catch {}
-      }
+      try {
+        child.delete();
+      } catch {}
     }
   } catch {}
 }

@@ -5,6 +5,17 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-17
+
+### Fixed
+- **Video viewer controls respond to touches again** — the active video page no
+  longer sits inside the disabled Android pager, and interactive overlays now
+  have explicit touch z-order above the native video/gesture surface.
+- **Deleting the vault now clears its cache too** — "Delete entire vault"
+  empties the whole OS app cache (image cache, transcode/manipulator temps,
+  import staging) instead of leaving ~1 GB of decrypted vault imagery behind
+  in Storage's "Other cache".
+
 ## [1.4.2] - 2026-12-17
 
 ### Added

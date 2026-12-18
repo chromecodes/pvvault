@@ -817,20 +817,23 @@ const styles = createThemedStyles({
   root: { flex: 1, backgroundColor: '#000' },
   stage: { flex: 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  dim: { backgroundColor: '#000' },
+  dim: { backgroundColor: '#000', zIndex: 1 },
   missing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
   missingText: { color: colors.textMuted, fontSize: 13 },
   centerBtn: {
+    zIndex: 9,
     width: 68, height: 68, borderRadius: 34, backgroundColor: 'rgba(0,0,0,0.5)',
     alignItems: 'center', justifyContent: 'center',
   },
   hud: {
+    zIndex: 12,
     position: 'absolute', alignSelf: 'center', top: '42%', flexDirection: 'row',
     alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.7)', borderRadius: 14,
     paddingHorizontal: 14, paddingVertical: 8,
   },
   hudText: { color: '#fff', fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
   bottom: {
+    zIndex: 10,
     position: 'absolute', left: 0, right: 0, bottom: 0,
     paddingHorizontal: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.md,
     backgroundColor: 'rgba(0,0,0,0.45)', gap: spacing.sm,
@@ -853,6 +856,7 @@ const styles = createThemedStyles({
   ctrl: { alignItems: 'center', gap: 3, paddingHorizontal: 8, paddingVertical: 4, minWidth: 48 },
   ctrlLabel: { color: 'rgba(255,255,255,0.85)', fontSize: 10, fontWeight: '600' },
   errorBox: {
+    zIndex: 13,
     position: 'absolute', alignSelf: 'center', maxWidth: '86%', alignItems: 'center', gap: 8,
     backgroundColor: 'rgba(10,10,12,0.82)', borderRadius: 16, padding: spacing.lg,
   },
@@ -863,6 +867,7 @@ const styles = createThemedStyles({
   errorBtnDanger: { backgroundColor: colors.danger, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   errorBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   adjustPanel: {
+    zIndex: 11,
     position: 'absolute', left: spacing.md, right: spacing.md, bottom: 112,
     maxHeight: '52%', backgroundColor: 'rgba(10,10,12,0.88)', borderRadius: 16,
     padding: spacing.md, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)',
