@@ -5,6 +5,16 @@ versioning is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.6] - 2026-12-25
+
+### Changed
+- **Public HTTPS update channel** — replaced the private Tailscale update
+  manifest URL with GitHub Releases
+  (`https://github.com/chromecodes/pvvault/releases/latest/download/update.json`)
+  and removed the cleartext HTTP host exception so production builds are
+  strictly HTTPS-only. Automatic update checks continue to run on app launch
+  and foreground resume.
+
 ## [1.4.5] - 2026-12-18
 
 ### Fixed
