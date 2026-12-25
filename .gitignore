@@ -26,17 +26,50 @@ credentials.json
 # Metro
 .metro-health-check*
 
-# debug
+# debug / logs
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+pnpm-debug.log*
+hs_err_pid*.log
+*.log
+*.log.txt
+logs/
+pvvault-diag-*.log*
+*-logcat-*.txt
+*-dropbox-*.txt
 
 # macOS
 .DS_Store
+
+# certificates, keys & sensitive files
 *.pem
+*.pfx
+*.crt
+*.cer
+*.der
+local.properties
+google-services.json
+GoogleService-Info.plist
+service-account*.json
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
+!.env.template
+
+# vault backups, local databases & release binaries
+*.pvvault
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.apk
+*.aab
 
 # typescript
 *.tsbuildinfo
@@ -45,7 +78,22 @@ example
 
 # sample media / archives
 sample.zip
+sample.*
+samples/
 *.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# local notes & scratch
+notes.md
+NOTES.md
+*-notes.md
+*_NOTES.md
+*.notes.md
+scratch/
 
 # generated native folders
 /ios

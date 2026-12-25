@@ -86,3 +86,9 @@ require a fresh dev build.
 - The metadata/embedding database is SQLCipher-encrypted with a key held in the hardware
   Keystore (`expo-secure-store`).
 - `FLAG_SECURE` blocks screenshots and the recents preview (`expo-screen-capture`).
+
+## License
+
+Licensed under the [PolyForm Noncommercial License 1.0.0](./LICENSE) — free to use, modify,
+and share for personal and noncommercial purposes. Commercial use is not permitted without
+separate written permission from the copyright holder.
